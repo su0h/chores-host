@@ -1,5 +1,5 @@
 # Stage 1: Build the application
-FROM mcr.microsoft.com/openjdk/jdk:17-ubuntu as build
+FROM mcr.microsoft.com/openjdk/jdk:21-ubuntu as build
 WORKDIR /app
 
 # Copy the Gradle files and dependencies
@@ -20,7 +20,7 @@ RUN chmod +x /app/gradlew
 RUN /app/gradlew build -x test
 
 # Stage 2: Create the final image
-FROM eclipse-temurin:17-jdk-alpine
+FROM eclipse-temurin:21-jdk-alpine
 WORKDIR /app
 
 # Copy the JAR file from the build stage
