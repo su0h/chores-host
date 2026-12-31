@@ -1,22 +1,18 @@
 package com.su0h.Chores.services;
 
-import com.su0h.Chores.entities.Metadata;
-import com.su0h.Chores.entities.Task;
-import com.su0h.Chores.entities.TaskAssignment;
-import com.su0h.Chores.entities.TaskAssignmentResponse;
+import com.su0h.Chores.entities.*;
 import com.su0h.Chores.repositories.MetadataRepository;
 import com.su0h.Chores.repositories.TaskAssignmentRepository;
+import com.su0h.Chores.repositories.TaskRepository;
+import org.springframework.transaction.annotation.Transactional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -24,21 +20,21 @@ import java.util.List;
 @EnableScheduling
 public class TaskAssignmentService {
     private final TaskAssignmentRepository taskAssignmentRepository;
+    private final TaskRepository taskRepository;
     private final MetadataRepository metadataRepository;
     private final MetadataService metadataService;
-    private final DateService dateService;
     private final Logger logger = LoggerFactory.getLogger(TaskAssignmentService.class);
 
     public TaskAssignmentService(
             TaskAssignmentRepository taskAssignmentRepository,
+            TaskRepository taskRepository,
             MetadataRepository metadataRepository,
-            MetadataService metadataService,
-            DateService dateService
+            MetadataService metadataService
     ) {
         this.taskAssignmentRepository = taskAssignmentRepository;
+        this.taskRepository = taskRepository;
         this.metadataRepository = metadataRepository;
         this.metadataService = metadataService;
-        this.dateService = dateService;
     }
 
     public TaskAssignmentResponse fetchAllTaskAssignments() {
@@ -52,53 +48,81 @@ public class TaskAssignmentService {
     // Useful References on Spring Scheduling w/ CRON:
     // https://www.baeldung.com/spring-scheduled-tasks
     // https://stackoverflow.com/questions/60662943/spring-scheduled-cron-job-running-too-many-times
-    @Scheduled(cron = "0 0 0 * * *") // Runs every 12:00 AM
-    private void performDailyScheduledShifting() {
+//    @Scheduled(cron = "0 0 0 * * *") // Runs every 12:00 AM
+    @Scheduled(cron = "${env.cron.first-rotation}")
+    void performDailyScheduledShifting() {
         this.logger.info("12:00 AM scheduled shifting triggered");
-        this.shiftTaskAssignments();
+        this.shiftTaskAssignments(true);
     }
 
-    @Scheduled(cron = "0 0 17 * * *") // Runs every 5:00 PM
-    private void performDoubleTaskScheduledShifting() {
+//    @Scheduled(cron = "0 0 17 * * *") // Runs every 5:00 PM
+    @Scheduled(cron = "${env.cron.second-rotation}")
+    void performSecondScheduledShifting() {
         this.logger.info("5:00 PM scheduled shifting triggered");
-        // Run only if today is a double task day (i.e., holiday, weekend)
-        if (dateService.isDoubleTaskDay(LocalDate.now())) {
-            this.logger.info("Performing 5:00 PM shifting");
-            this.shiftTaskAssignments();
+        if (taskAssignmentRepository.existsByStatus(TaskAssignment.Status.DONE)) {
+            this.logger.info("Performing 5:00 PM shifting — afternoon activity detected");
+            this.shiftTaskAssignments(true);
         } else {
-            this.logger.info("Task assignments not shifted (today is not a double task day)");
+            this.logger.info("Task assignments not shifted (no afternoon activity)");
         }
     }
 
-    public TaskAssignmentResponse shiftTaskAssignments() {
-        // Save all task assignments
-        List<TaskAssignment> taskAssignments = taskAssignmentRepository.findAll();
+    @Transactional
+    public TaskAssignmentResponse shiftTaskAssignments(boolean shiftForward) {
+        List<Task> tasks = taskRepository.findAllByOrderBySequenceAsc();
+        int cycleSize = tasks.size();
 
-        // Empty table of task assignments
-        // Note: ensure that cascade is not set to ALL
-        taskAssignmentRepository.deleteAll();
+        List<TaskAssignment> taskAssignments = taskAssignmentRepository.findAllByOrderByPersonIdAsc();
 
-        // Retrieve tasks stored in task assignments
-        ArrayList<Task> tasks = new ArrayList<>();
-        for (TaskAssignment taskAssignment : taskAssignments) {
-            tasks.add(taskAssignment.getTask());
+        if (cycleSize == 0 || taskAssignments.isEmpty()) {
+            this.logger.info("Skipping task assignment shift (tasks={}, assignments={})", cycleSize, taskAssignments.size());
+            return new TaskAssignmentResponse(
+                    metadataService.getLastModifiedDate(),
+                    this.fetchSimplifiedTaskAssignments()
+            );
         }
 
-        // Shift list of tasks
-        this.shiftTasks(tasks, 1, false);
+        List<Task> nextTasks = new ArrayList<>(taskAssignments.size());
+        for (TaskAssignment ta : taskAssignments) {
+            int currentIndex = findTaskIndex(tasks, ta.getTask());
+            int nextIndex = Math.floorMod(currentIndex + (shiftForward ? 1 : -1), cycleSize);
+            nextTasks.add(tasks.get(nextIndex));
+        }
 
-        // Update task assignments
+        // Clear task references and flush first so JPA/SQL unique constraints on task_id never collide during rotation.
+        if (taskAssignments.size() > 1) {
+            for (TaskAssignment ta : taskAssignments) {
+                if (ta.getId() != null) {
+                    ta.setTask(null);
+                }
+            }
+            boolean hasPersistedRows = taskAssignments.stream().anyMatch(ta -> ta.getId() != null);
+            if (hasPersistedRows) {
+                taskAssignmentRepository.saveAllAndFlush(taskAssignments);
+            }
+        }
+
         for (int i = 0; i < taskAssignments.size(); i++) {
-            taskAssignments.get(i).setTask(tasks.get(i));
+            TaskAssignment ta = taskAssignments.get(i);
+            ta.setTask(nextTasks.get(i));
+            ta.setStatus(TaskAssignment.Status.PENDING);
         }
 
         // Update Last Modified date
         metadataRepository.save(new Metadata(Metadata.Key.LAST_MODIFIED, LocalDateTime.now().toString()));
 
+        if (!shiftForward) {
+            metadataRepository.save(new Metadata(Metadata.Key.LAST_UNSHIFTED, LocalDate.now().toString()));
+        }
+
         // Save updated task assignments
         taskAssignmentRepository.saveAll(taskAssignments);
 
-        this.logger.info("Task assignments shifted successfully");
+        if (shiftForward) {
+            this.logger.info("Task assignments shifted successfully");
+        } else {
+            this.logger.info("Task assignments unshifted successfully");
+        }
 
         return new TaskAssignmentResponse(
                 metadataService.getLastModifiedDate(),
@@ -106,41 +130,55 @@ public class TaskAssignmentService {
         );
     }
 
-    // TODO: Try to merge with shiftTaskAssignments() (code duplication)
-    public TaskAssignmentResponse basicUnshiftTaskAssignments() {
-        // Save all task assignments
-        List<TaskAssignment> taskAssignments = taskAssignmentRepository.findAll();
+    private int findTaskIndex(List<Task> tasks, Task currentTask) {
+        if (currentTask == null) {
+            return 0;
+        }
+        if (currentTask.getId() != null) {
+            for (int i = 0; i < tasks.size(); i++) {
+                if (currentTask.getId().equals(tasks.get(i).getId())) {
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < tasks.size(); i++) {
+            if (tasks.get(i) == currentTask) {
+                return i;
+            }
+        }
+        return currentTask.getSequence();
+    }
 
-        // Empty table of task assignments
-        // Note: ensure that cascade is not set to ALL
-        taskAssignmentRepository.deleteAll();
+    public TaskAcknowledgeResponse getAcknowledgeInfo(Long taskId) {
+        TaskAssignment taskAssignment = taskAssignmentRepository.findByTaskId(taskId)
+                .orElseThrow(() -> new TaskAssignmentNotFoundException(taskId));
 
-        // Retrieve tasks stored in task assignments
-        ArrayList<Task> tasks = new ArrayList<>();
-        for (TaskAssignment taskAssignment : taskAssignments) {
-            tasks.add(taskAssignment.getTask());
+        return new TaskAcknowledgeResponse(
+                taskAssignment.getTask().getId(),
+                taskAssignment.getTask().getName(),
+                taskAssignment.getPerson().getName(),
+                taskAssignment.getStatus()
+        );
+    }
+
+    @Transactional
+    public TaskAcknowledgeResponse acknowledgeTask(Long taskId) {
+        TaskAssignment taskAssignment = taskAssignmentRepository.findByTaskId(taskId)
+                .orElseThrow(() -> new TaskAssignmentNotFoundException(taskId));
+
+        if (taskAssignment.getStatus() != TaskAssignment.Status.DONE) {
+            taskAssignment.setStatus(TaskAssignment.Status.DONE);
+            taskAssignmentRepository.save(taskAssignment);
+            this.logger.info("Task #{} [{}] assigned to {} acknowledged as done", taskId, taskAssignment.getTask().getName(), taskAssignment.getPerson().getName());
+        } else {
+            this.logger.info("Task #{} [{}] assigned to {} was already marked done", taskId, taskAssignment.getTask().getName(), taskAssignment.getPerson().getName());
         }
 
-        // Unshift list of tasks
-        this.shiftTasks(tasks, 1, true);
-
-        // Update task assignments
-        for (int i = 0; i < taskAssignments.size(); i++) {
-            taskAssignments.get(i).setTask(tasks.get(i));
-        }
-
-        // Update Last Modified date
-        metadataRepository.save(new Metadata(Metadata.Key.LAST_MODIFIED, LocalDateTime.now().toString()));
-        metadataRepository.save(new Metadata(Metadata.Key.LAST_UNSHIFTED, LocalDate.now().toString()));
-
-        // Save updated task assignments
-        taskAssignmentRepository.saveAll(taskAssignments);
-
-        this.logger.info("Task assignments unshifted successfully");
-
-        return new TaskAssignmentResponse(
-                metadataService.getLastModifiedDate(),
-                this.fetchSimplifiedTaskAssignments()
+        return new TaskAcknowledgeResponse(
+                taskAssignment.getTask().getId(),
+                taskAssignment.getTask().getName(),
+                taskAssignment.getPerson().getName(),
+                taskAssignment.getStatus()
         );
     }
 // Note: Condition checking temporarily removed; an honesty system is temporarily in place
@@ -211,23 +249,16 @@ public class TaskAssignmentService {
 //        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
 //    }
 
-    private void shiftTasks(ArrayList<Task> tasks, int shiftAmount, boolean shiftRight) {
-        for (int i = 0; i < shiftAmount; i++)
-            if (shiftRight) {
-                tasks.add(0, tasks.remove(tasks.size() - 1));
-            } else {
-                tasks.add(tasks.size() - 1, tasks.remove(0));
-            }
-    }
-
     private List<TaskAssignmentResponse.SimplifiedTaskAssignment> fetchSimplifiedTaskAssignments() {
-        List<TaskAssignment> taskAssignments = taskAssignmentRepository.findAll();
+        List<TaskAssignment> taskAssignments = taskAssignmentRepository.findAllByOrderByPersonIdAsc();
         List<TaskAssignmentResponse.SimplifiedTaskAssignment> simplifiedTaskAssignments = new ArrayList<>();
 
         taskAssignments.forEach(taskAssignment -> simplifiedTaskAssignments.add(
                 new TaskAssignmentResponse.SimplifiedTaskAssignment(
+                        taskAssignment.getTask().getId(),
                         taskAssignment.getPerson().getName(),
-                        taskAssignment.getTask().getName()
+                        taskAssignment.getTask().getName(),
+                        taskAssignment.getStatus()
                 )
         ));
 

@@ -1,27 +1,13 @@
 package com.su0h.Chores.controllers;
 
+import com.su0h.Chores.entities.TaskAcknowledgeResponse;
 import com.su0h.Chores.entities.TaskAssignmentResponse;
 import com.su0h.Chores.services.TaskAssignmentService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.server.ResponseStatusException;
 
-@CrossOrigin(
-        origins = {
-                "http://localhost:4200",
-                "https://localhost:4200",
-                "http://127.0.0.1:4200",
-                "https://127.0.0.1:4200",
-                "http://192.168.1.92:4200",
-                "https://192.168.1.92:4200",
-                "http://chores.home.arpa",
-                "https://chores.home.arpa"
-        },
-        maxAge = 3600
-)
 @RestController
 @RequestMapping("/api/v1.0")
 public class TaskAssignmentController {
@@ -44,13 +30,24 @@ public class TaskAssignmentController {
     @PostMapping("/task-assignments/unshift")
     public ResponseEntity<?> unshiftTaskAssignments() {
         logger.info("Request made to /task-assignments/unshift");
-        return ResponseEntity.ok(taskAssignmentService.basicUnshiftTaskAssignments());
+        return ResponseEntity.ok(taskAssignmentService.shiftTaskAssignments(false));
     }
 
     @PostMapping("/task-assignments/shift")
     public ResponseEntity<TaskAssignmentResponse> shiftTaskAssignments() {
-        logger.warn("Request made to /task-assignments/shift");
-//        throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        return ResponseEntity.ok(taskAssignmentService.shiftTaskAssignments());
+        logger.info("Request made to /task-assignments/shift");
+        return ResponseEntity.ok(taskAssignmentService.shiftTaskAssignments(true));
+    }
+
+    @GetMapping("/task-assignments/acknowledge/{taskId}")
+    public ResponseEntity<TaskAcknowledgeResponse> getAcknowledgeInfo(@PathVariable Long taskId) {
+        logger.info("Request made to GET /task-assignments/acknowledge/{}", taskId);
+        return ResponseEntity.ok(taskAssignmentService.getAcknowledgeInfo(taskId));
+    }
+
+    @PostMapping("/task-assignments/acknowledge/{taskId}")
+    public ResponseEntity<TaskAcknowledgeResponse> acknowledgeTask(@PathVariable Long taskId) {
+        logger.info("Request made to POST /task-assignments/acknowledge/{}", taskId);
+        return ResponseEntity.ok(taskAssignmentService.acknowledgeTask(taskId));
     }
 }
