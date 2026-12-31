@@ -1,0 +1,24 @@
+spring:
+  jpa:
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+      show-sql: false
+  datasource:
+    url: jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;NON_KEYWORDS=VALUE,KEY
+    username: sa
+    password: ""
+  profiles:
+    active: dev
+
+server:
+  error:
+    include-message: never
+
+env:
+  cors-origin: "http://localhost:4200"
+  cron:
+    first-rotation: "0 0 0 1 1 *"
+    second-rotation: "0 0 17 1 1 *"

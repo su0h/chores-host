@@ -4,7 +4,7 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
     hibernate:
-      ddl-auto: none
+      ddl-auto: ${DB_DDL_AUTO:update}
       show-sql: true
   datasource:
     url: ${DB_URL}
@@ -15,17 +15,13 @@ spring:
 
 server:
   error:
-    include-message: always
+    include-message: ${ERROR_INCLUDE_MESSAGE:never}
 
 env:
   cors-origin: ${CORS_ORIGIN:*}
   cron:
     first-rotation: ${CRON_FIRST:0 0 0 * * *}
     second-rotation: ${CRON_SECOND:0 0 17 * * *}
-
-holidays:
-  api:
-    base-url: ${HOLIDAYS_API_ENDPOINT:https://holidays-api.home.anhoray.com}
 
 logging:
   structured:
