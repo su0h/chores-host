@@ -6,6 +6,8 @@ import com.su0h.Chores.exceptions.UnauthorizedException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -14,6 +16,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
 import java.util.List;
 
 @RestController
@@ -21,20 +24,24 @@ import java.util.List;
 public class AuthController {
     private static final String CSRF_HEADER_NAME = "X-Requested-With";
     private static final String CSRF_HEADER_VALUE = "chores-web";
+    private static final Logger logger = LoggerFactory.getLogger(AuthController.class);
 
     private final AuthProperties authProperties;
     private final LocalAuthService localAuthService;
+    private final PocketIdOidcService pocketIdOidcService;
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
 
     public AuthController(
             AuthProperties authProperties,
             LocalAuthService localAuthService,
+            PocketIdOidcService pocketIdOidcService,
             JwtService jwtService,
             RefreshTokenService refreshTokenService
     ) {
         this.authProperties = authProperties;
         this.localAuthService = localAuthService;
+        this.pocketIdOidcService = pocketIdOidcService;
         this.jwtService = jwtService;
         this.refreshTokenService = refreshTokenService;
     }
@@ -43,7 +50,7 @@ public class AuthController {
     public ResponseEntity<AuthConfigResponse> getConfig() {
         return ResponseEntity.ok(new AuthConfigResponse(
                 authProperties.getLocal().isEnabled(),
-                false
+                pocketIdOidcService.isEnabled()
         ));
     }
 
@@ -96,6 +103,59 @@ public class AuthController {
         return ResponseEntity.noContent()
                 .header(HttpHeaders.SET_COOKIE, refreshTokenService.buildClearRefreshCookie().toString())
                 .build();
+    }
+
+    @GetMapping("/oidc/pocket-id/login")
+    public ResponseEntity<Void> pocketIdLogin() {
+        PocketIdOidcService.OidcLoginStart start = pocketIdOidcService.startLogin();
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .header(HttpHeaders.SET_COOKIE, start.bindingCookie().toString())
+                .location(URI.create(start.authorizationUrl()))
+                .build();
+    }
+
+    @GetMapping("/oidc/pocket-id/callback")
+    public ResponseEntity<Void> pocketIdCallback(
+            @RequestParam(required = false) String code,
+            @RequestParam(required = false) String state,
+            @RequestParam(required = false) String error,
+            HttpServletRequest httpRequest
+    ) {
+        String frontendBase = authProperties.getNormalizedFrontendUrl();
+        ResponseCookie clearBinding = pocketIdOidcService.buildClearBindingCookie();
+
+        if (error != null && !error.isBlank()) {
+            logger.info("Pocket ID callback returned error: {}", error);
+            return ResponseEntity.status(HttpStatus.FOUND)
+                    .header(HttpHeaders.SET_COOKIE, clearBinding.toString())
+                    .location(URI.create(frontendBase + "/login?error=oidc_denied"))
+                    .build();
+        }
+
+        String bindingToken = readCookie(httpRequest, PocketIdOidcService.BINDING_COOKIE_NAME);
+        try {
+            AuthenticatedIdentity identity = pocketIdOidcService.completeCallback(code, state, bindingToken);
+            String ip = httpRequest.getRemoteAddr();
+            String userAgent = httpRequest.getHeader(HttpHeaders.USER_AGENT);
+            RefreshTokenService.IssuedSession session = refreshTokenService.createSession(identity, ip, userAgent);
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.add(HttpHeaders.SET_COOKIE, clearBinding.toString());
+            headers.add(HttpHeaders.SET_COOKIE, session.cookie().toString());
+            headers.setLocation(URI.create(frontendBase + "/auth/callback"));
+            return new ResponseEntity<>(headers, HttpStatus.FOUND);
+        } catch (ForbiddenException ex) {
+            return ResponseEntity.status(HttpStatus.FOUND)
+                    .header(HttpHeaders.SET_COOKIE, clearBinding.toString())
+                    .location(URI.create(frontendBase + "/login?error=oidc_unauthorized"))
+                    .build();
+        } catch (Exception ex) {
+            logger.warn("Pocket ID OIDC callback failed: {}", ex.getMessage());
+            return ResponseEntity.status(HttpStatus.FOUND)
+                    .header(HttpHeaders.SET_COOKIE, clearBinding.toString())
+                    .location(URI.create(frontendBase + "/login?error=oidc_failed"))
+                    .build();
+        }
     }
 
     @GetMapping("/me")

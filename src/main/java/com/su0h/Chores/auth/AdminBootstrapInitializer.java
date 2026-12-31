@@ -35,10 +35,17 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
     @Transactional
     public void run(ApplicationArguments args) {
         AuthProperties.Local local = authProperties.getLocal();
-        if (!local.isEnabled()) {
+        boolean pocketIdEnabled = authProperties.isPocketIdEnabled();
+
+        if (!local.isEnabled() && !pocketIdEnabled) {
             throw new IllegalStateException(
-                    "Fail-closed auth config: local login (AUTH_LOCAL_ENABLED=true) must be enabled."
+                    "Fail-closed auth config: neither local login (AUTH_LOCAL_ENABLED=true) nor Pocket ID OIDC is enabled."
             );
+        }
+
+        if (!local.isEnabled()) {
+            logger.info("Local admin login is disabled; Pocket ID OIDC is active.");
+            return;
         }
 
         if (adminUserRepository.count() > 0) {
@@ -52,6 +59,17 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
         boolean hasUser = AuthProperties.isNotBlank(rawUsername);
         boolean hasPassword = AuthProperties.isNotBlank(rawPassword);
         boolean hasHash = AuthProperties.isNotBlank(rawHash);
+
+        if (!hasUser && !hasPassword && !hasHash) {
+            if (!pocketIdEnabled) {
+                throw new IllegalStateException(
+                        "No admin user exists and neither ADMIN_BOOTSTRAP_USERNAME/PASSWORD(or HASH) " +
+                                "nor Pocket ID OIDC is configured."
+                );
+            }
+            logger.warn("Local admin login is enabled with no admin users seeded yet; Pocket ID OIDC is available.");
+            return;
+        }
 
         if (!hasUser || (!hasPassword && !hasHash)) {
             throw new IllegalStateException(

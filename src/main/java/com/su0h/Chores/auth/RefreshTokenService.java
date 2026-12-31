@@ -16,6 +16,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -23,20 +25,24 @@ import java.util.UUID;
 public class RefreshTokenService {
     public static final String COOKIE_PATH = "/api/v1.0/auth";
     private static final long MAX_GRACE_ENTRIES = 1_000;
+    private static final int MAX_OIDC_GROUPS_LENGTH = 2_000;
     private static final Logger logger = LoggerFactory.getLogger(RefreshTokenService.class);
 
     private final RefreshTokenRepository refreshTokenRepository;
     private final AdminUserRepository adminUserRepository;
+    private final PocketIdOidcService pocketIdOidcService;
     private final AuthProperties authProperties;
     private final Cache<String, GraceRotationEntry> graceCache;
 
     public RefreshTokenService(
             RefreshTokenRepository refreshTokenRepository,
             AdminUserRepository adminUserRepository,
+            PocketIdOidcService pocketIdOidcService,
             AuthProperties authProperties
     ) {
         this.refreshTokenRepository = refreshTokenRepository;
         this.adminUserRepository = adminUserRepository;
+        this.pocketIdOidcService = pocketIdOidcService;
         this.authProperties = authProperties;
         long graceSeconds = Math.max(1L, authProperties.getJwt().getRefreshGraceSeconds());
         this.graceCache = Caffeine.newBuilder()
@@ -66,7 +72,9 @@ public class RefreshTokenService {
                 familyExpiresAt,
                 now,
                 truncate(ipAddress, 64),
-                truncate(userAgent, 255)
+                truncate(userAgent, 255),
+                truncate(identity.verifiedEmail(), 255),
+                serializeGroups(identity.groups())
         );
         refreshTokenRepository.save(entity);
         return new IssuedSession(identity, rawToken, buildRefreshCookie(rawToken, clampPositive(Duration.between(now, expiresAt))));
@@ -149,7 +157,9 @@ public class RefreshTokenService {
                 familyExpiresAt,
                 now,
                 truncate(ipAddress, 64),
-                truncate(userAgent, 255)
+                truncate(userAgent, 255),
+                existing.getOidcEmail(),
+                existing.getOidcGroups()
         );
         refreshTokenRepository.saveAndFlush(next);
 
@@ -238,6 +248,25 @@ public class RefreshTokenService {
             return AuthenticatedIdentity.admin(subject, maybeUser.get().getUsername(), "local");
         }
 
+        if ("pocket-id".equals(authMethod)) {
+            if (!pocketIdOidcService.isEnabled()) {
+                logger.warn("Rejecting Pocket ID refresh for subject '{}' because Pocket ID is disabled.", subject);
+                revokeFamilyInternal(token.getFamilyId(), now);
+                throw new UnauthorizedException("Pocket ID login is disabled");
+            }
+            String rawSub = (subject != null && subject.startsWith("oidc:"))
+                    ? subject.substring("oidc:".length())
+                    : null;
+            List<String> groups = deserializeGroups(token.getOidcGroups());
+            if (!pocketIdOidcService.isAuthorizedSnapshot(rawSub, token.getOidcEmail(), groups)) {
+                logger.warn("Rejecting Pocket ID refresh for '{}' — no longer permitted by allowlist; revoking family '{}'.",
+                        subject, token.getFamilyId());
+                revokeFamilyInternal(token.getFamilyId(), now);
+                throw new UnauthorizedException("OIDC account is no longer authorized");
+            }
+            return AuthenticatedIdentity.adminOidc(subject, token.getUsername(), "pocket-id", token.getOidcEmail(), groups);
+        }
+
         logger.warn("Rejecting refresh with unknown auth method '{}' (subject='{}'); revoking family '{}'.",
                 authMethod, subject, token.getFamilyId());
         revokeFamilyInternal(token.getFamilyId(), now);
@@ -266,6 +295,41 @@ public class RefreshTokenService {
         } catch (NumberFormatException ex) {
             return null;
         }
+    }
+
+    private static String serializeGroups(List<String> groups) {
+        if (groups == null || groups.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String group : groups) {
+            if (group == null) {
+                continue;
+            }
+            String trimmed = group.trim();
+            if (trimmed.isEmpty() || trimmed.indexOf('\n') >= 0 || trimmed.indexOf('\r') >= 0) {
+                continue;
+            }
+            int addedLength = (sb.isEmpty() ? 0 : 1) + trimmed.length();
+            if (sb.length() + addedLength > MAX_OIDC_GROUPS_LENGTH) {
+                break;
+            }
+            if (!sb.isEmpty()) {
+                sb.append('\n');
+            }
+            sb.append(trimmed);
+        }
+        return sb.isEmpty() ? null : sb.toString();
+    }
+
+    private static List<String> deserializeGroups(String serialized) {
+        if (serialized == null || serialized.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(serialized.split("\n"))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
     }
 
     private static Duration clampPositive(Duration duration) {
