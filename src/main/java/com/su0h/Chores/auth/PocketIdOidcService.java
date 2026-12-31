@@ -1,6 +1,8 @@
 package com.su0h.Chores.auth;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.su0h.Chores.exceptions.ForbiddenException;
 import com.su0h.Chores.exceptions.UnauthorizedException;
 import org.slf4j.Logger;
@@ -24,18 +26,21 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class PocketIdOidcService {
     public static final String BINDING_COOKIE_NAME = "chores_oidc_binding";
     public static final String CALLBACK_PATH = "/api/v1.0/auth/oidc/pocket-id/callback";
     private static final Duration STATE_TTL = Duration.ofMinutes(5);
+    private static final long MAX_PENDING_STATES = 1_000;
     private static final Logger logger = LoggerFactory.getLogger(PocketIdOidcService.class);
 
     private final AuthProperties authProperties;
     private final RestClient restClient;
-    private final ConcurrentHashMap<String, PendingOidcState> pendingStates = new ConcurrentHashMap<>();
+    private final Cache<String, PendingOidcState> pendingStates = Caffeine.newBuilder()
+            .expireAfterWrite(STATE_TTL)
+            .maximumSize(MAX_PENDING_STATES)
+            .build();
 
     private volatile DiscoveryDocument cachedDiscovery;
     private volatile NimbusJwtDecoder cachedDecoder;
@@ -55,7 +60,6 @@ public class PocketIdOidcService {
             throw new ForbiddenException("Pocket ID OIDC login is not configured");
         }
 
-        pruneExpiredStates();
         AuthProperties.PocketId cfg = authProperties.getOidc().getPocketId();
         DiscoveryDocument discovery = loadDiscovery();
 
@@ -101,7 +105,7 @@ public class PocketIdOidcService {
         }
 
         // Atomically consume state so authorization codes/states cannot be replayed.
-        PendingOidcState pending = pendingStates.remove(state);
+        PendingOidcState pending = pendingStates.asMap().remove(state);
         if (pending == null || pending.expiresAt().isBefore(Instant.now())) {
             throw new UnauthorizedException("OIDC login state is missing or expired");
         }
@@ -127,7 +131,7 @@ public class PocketIdOidcService {
         }
 
         Map<String, Object> mergedClaims = new HashMap<>(idToken.getClaims());
-        boolean needsUserInfo = (extractEmail(mergedClaims) == null || extractGroups(mergedClaims).isEmpty())
+        boolean needsUserInfo = (extractVerifiedEmail(mergedClaims) == null || extractGroups(mergedClaims).isEmpty())
                 && AuthProperties.isNotBlank(discovery.userinfoEndpoint())
                 && AuthProperties.isNotBlank(tokenResponse.accessToken());
 
@@ -151,14 +155,17 @@ public class PocketIdOidcService {
             }
         }
 
-        if (!isAuthorized(cfg, subject, mergedClaims)) {
+        String verifiedEmail = extractVerifiedEmail(mergedClaims);
+        List<String> groups = extractGroups(mergedClaims);
+
+        if (!isAuthorized(cfg, subject, verifiedEmail, groups)) {
             logger.warn("Rejected Pocket ID user '{}' (sub='{}') — not permitted by allowlist policy.",
                     resolveDisplayUsername(mergedClaims, subject), subject);
             throw new ForbiddenException("User is not authorized for Chores Admin");
         }
 
         String displayUsername = resolveDisplayUsername(mergedClaims, subject);
-        return AuthenticatedIdentity.admin("oidc:" + subject, displayUsername, "pocket-id");
+        return AuthenticatedIdentity.adminOidc("oidc:" + subject, displayUsername, "pocket-id", verifiedEmail, groups);
     }
 
     public ResponseCookie buildClearBindingCookie() {
@@ -296,7 +303,19 @@ public class PocketIdOidcService {
                 .body(new ParameterizedTypeReference<>() {});
     }
 
-    private boolean isAuthorized(AuthProperties.PocketId cfg, String subject, Map<String, Object> claims) {
+    public boolean isAuthorizedSnapshot(String subject, String verifiedEmail, Collection<String> groups) {
+        if (!isEnabled() || subject == null || subject.isBlank()) {
+            return false;
+        }
+        return isAuthorized(authProperties.getOidc().getPocketId(), subject, verifiedEmail, groups);
+    }
+
+    private boolean isAuthorized(
+            AuthProperties.PocketId cfg,
+            String subject,
+            String verifiedEmail,
+            Collection<String> groups
+    ) {
         Set<String> allowedGroups = cfg.getAllowedGroupSet();
         Set<String> allowedEmails = cfg.getAllowedEmailSet();
         Set<String> allowedSubjects = cfg.getAllowedSubjectSet();
@@ -310,16 +329,15 @@ public class PocketIdOidcService {
             return true;
         }
 
-        if (!allowedEmails.isEmpty()) {
-            String email = extractEmail(claims);
-            if (email != null && allowedEmails.contains(email.toLowerCase(Locale.ROOT))) {
+        if (!allowedEmails.isEmpty() && verifiedEmail != null) {
+            if (allowedEmails.contains(verifiedEmail.toLowerCase(Locale.ROOT))) {
                 return true;
             }
         }
 
-        if (!allowedGroups.isEmpty()) {
-            for (String group : extractGroups(claims)) {
-                if (allowedGroups.contains(group.toLowerCase(Locale.ROOT))) {
+        if (!allowedGroups.isEmpty() && groups != null) {
+            for (String group : groups) {
+                if (group != null && allowedGroups.contains(group.toLowerCase(Locale.ROOT))) {
                     return true;
                 }
             }
@@ -328,9 +346,8 @@ public class PocketIdOidcService {
         return false;
     }
 
-    private static String extractEmail(Map<String, Object> claims) {
-        Object emailVerified = claims.get("email_verified");
-        if (Boolean.FALSE.equals(emailVerified)) {
+    private static String extractVerifiedEmail(Map<String, Object> claims) {
+        if (!Boolean.TRUE.equals(claims.get("email_verified"))) {
             return null;
         }
         return asString(claims.get("email"));
@@ -366,11 +383,6 @@ public class PocketIdOidcService {
 
     private static String asString(Object value) {
         return value instanceof String s && !s.isBlank() ? s : null;
-    }
-
-    private void pruneExpiredStates() {
-        Instant now = Instant.now();
-        pendingStates.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(now));
     }
 
     public record OidcLoginStart(String authorizationUrl, ResponseCookie bindingCookie) {}

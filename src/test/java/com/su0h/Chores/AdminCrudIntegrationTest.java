@@ -1,8 +1,11 @@
 package com.su0h.Chores;
 
+import com.su0h.Chores.entities.Metadata;
+import com.su0h.Chores.repositories.MetadataRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
@@ -28,6 +31,12 @@ class AdminCrudIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private MetadataRepository metadataRepository;
+
+    @Autowired
+    private MetadataBootstrapInitializer metadataBootstrapInitializer;
 
     private String adminToken;
 
@@ -157,6 +166,53 @@ class AdminCrudIntegrationTest {
                 .andExpect(jsonPath("$[0].sequence").value(0))
                 .andExpect(jsonPath("$[1].sequence").value(1))
                 .andExpect(jsonPath("$[2].sequence").value(2));
+    }
+
+    @Test
+    void listAssignments_isReadOnlyAndMetadataBootstrapsCleanly() throws Exception {
+        // Bootstrapped on startup and idempotent on re-run
+        metadataRepository.deleteAll();
+        assertEquals(0, metadataRepository.count());
+
+        metadataBootstrapInitializer.run(new DefaultApplicationArguments());
+        assertTrue(metadataRepository.existsById(Metadata.Key.LAST_MODIFIED.name()));
+        assertTrue(metadataRepository.existsById(Metadata.Key.LAST_UNSHIFTED.name()));
+
+        String seededTimestamp = metadataRepository.findById(Metadata.Key.LAST_MODIFIED.name())
+                .orElseThrow()
+                .getValue();
+        metadataBootstrapInitializer.run(new DefaultApplicationArguments());
+        assertEquals(seededTimestamp, metadataRepository.findById(Metadata.Key.LAST_MODIFIED.name())
+                .orElseThrow()
+                .getValue());
+
+        // Calling listAssignments twice returns identical lastModified
+        MvcResult first = mockMvc.perform(get("/api/v1.0/admin/task-assignments")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lastModified").isNotEmpty())
+                .andReturn();
+        MvcResult second = mockMvc.perform(get("/api/v1.0/admin/task-assignments")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String lm1 = AuthIntegrationTest.extractJsonField(first.getResponse().getContentAsString(), "lastModified");
+        String lm2 = AuthIntegrationTest.extractJsonField(second.getResponse().getContentAsString(), "lastModified");
+        assertEquals(lm1, lm2);
+
+        // Removing LAST_MODIFIED row must NOT trigger a write inside read-only listAssignments
+        metadataRepository.deleteById(Metadata.Key.LAST_MODIFIED.name());
+        assertFalse(metadataRepository.existsById(Metadata.Key.LAST_MODIFIED.name()));
+
+        mockMvc.perform(get("/api/v1.0/admin/task-assignments")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lastModified").doesNotExist());
+
+        assertFalse(metadataRepository.existsById(Metadata.Key.LAST_MODIFIED.name()));
+
+        // Re-seed so subsequent tests see normal state
+        metadataBootstrapInitializer.run(new DefaultApplicationArguments());
     }
 
     private static long extractLongField(String json, String fieldName) {

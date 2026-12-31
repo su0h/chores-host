@@ -1,7 +1,11 @@
 package com.su0h.Chores;
 
+import com.su0h.Chores.auth.LocalAuthService;
 import com.su0h.Chores.auth.LoginRateLimiter;
+import com.su0h.Chores.auth.RefreshTokenService;
+import com.su0h.Chores.auth.TokenHashUtil;
 import com.su0h.Chores.auth.entities.AdminUser;
+import com.su0h.Chores.auth.entities.RefreshToken;
 import com.su0h.Chores.auth.repositories.AdminUserRepository;
 import com.su0h.Chores.auth.repositories.RefreshTokenRepository;
 import jakarta.servlet.http.Cookie;
@@ -18,6 +22,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,6 +65,12 @@ class AuthIntegrationTest {
 
     @Autowired
     private LoginRateLimiter loginRateLimiter;
+
+    @Autowired
+    private LocalAuthService localAuthService;
+
+    @Autowired
+    private RefreshTokenService refreshTokenService;
 
     @BeforeEach
     void resetAuthState() {
@@ -136,7 +152,7 @@ class AuthIntegrationTest {
                         .cookie(new Cookie("chores_refresh_token", firstRefreshRaw)))
                 .andExpect(status().isForbidden());
 
-        // Valid refresh rotates cookie
+        // Valid refresh rotates cookie (T1 -> T2)
         MvcResult refreshResult = mockMvc.perform(post("/api/v1.0/auth/refresh")
                         .header(CSRF_HEADER, CSRF_VALUE)
                         .header(HttpHeaders.ORIGIN, ORIGIN)
@@ -149,29 +165,218 @@ class AuthIntegrationTest {
         assertNotNull(secondRefreshRaw);
         assertNotEquals(firstRefreshRaw, secondRefreshRaw);
 
-        // Replay of the ALREADY ROTATED firstRefreshRaw fails AND revokes the entire family!
+        // Rotate again (T2 -> T3) so T2 is no longer the active replacement for T1
+        MvcResult thirdRefreshResult = mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", secondRefreshRaw)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andReturn();
+
+        String thirdRefreshRaw = extractCookieValue(thirdRefreshResult, "chores_refresh_token");
+        assertNotNull(thirdRefreshRaw);
+        assertNotEquals(secondRefreshRaw, thirdRefreshRaw);
+
+        // Replay of the superseded T1 fails AND revokes the entire family!
         mockMvc.perform(post("/api/v1.0/auth/refresh")
                         .header(CSRF_HEADER, CSRF_VALUE)
                         .header(HttpHeaders.ORIGIN, ORIGIN)
                         .cookie(new Cookie("chores_refresh_token", firstRefreshRaw)))
                 .andExpect(status().isUnauthorized());
 
-        // Now even the legitimate secondRefreshRaw must be rejected because its family was revoked!
+        // Now even the legitimate T3 must be rejected because its family was revoked!
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", thirdRefreshRaw)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void disabledOrDeletedLocalAdminCannotRefresh() throws Exception {
+        // 1. Disabling via LocalAuthService revokes active sessions immediately
+        MvcResult login1 = loginAdmin();
+        String refresh1 = extractCookieValue(login1, "chores_refresh_token");
+        AdminUser admin = adminUserRepository.findByUsernameIgnoreCase(ADMIN_USER).orElseThrow();
+
+        localAuthService.setUserEnabled(admin.getId(), false);
+
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", refresh1)))
+                .andExpect(status().isUnauthorized());
+
+        // Re-enable admin — previously revoked cookie stays revoked
+        localAuthService.setUserEnabled(admin.getId(), true);
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", refresh1)))
+                .andExpect(status().isUnauthorized());
+
+        // 2. Disabling directly in DB is caught on refresh and revokes the family
+        MvcResult login2 = loginAdmin();
+        String refresh2 = extractCookieValue(login2, "chores_refresh_token");
+        admin = adminUserRepository.findByUsernameIgnoreCase(ADMIN_USER).orElseThrow();
+        admin.setEnabled(false);
+        adminUserRepository.save(admin);
+
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", refresh2)))
+                .andExpect(status().isUnauthorized());
+
+        admin.setEnabled(true);
+        adminUserRepository.save(admin);
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", refresh2)))
+                .andExpect(status().isUnauthorized());
+
+        // 3. Deleted AdminUser is rejected on refresh
+        AdminUser tempUser = adminUserRepository.save(
+                new AdminUser("temp-admin", passwordEncoder.encode(ADMIN_PASS), Instant.now())
+        );
+        MvcResult tempLogin = mockMvc.perform(post("/api/v1.0/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"temp-admin\",\"password\":\"" + ADMIN_PASS + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String tempRefresh = extractCookieValue(tempLogin, "chores_refresh_token");
+        adminUserRepository.delete(tempUser);
+
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", tempRefresh)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void refreshRejectedAfterAbsoluteFamilyExpiration() throws Exception {
+        MvcResult loginResult = loginAdmin();
+        String refreshRaw = extractCookieValue(loginResult, "chores_refresh_token");
+        assertNotNull(refreshRaw);
+
+        RefreshToken stored = refreshTokenRepository.findByTokenHash(TokenHashUtil.sha256Hex(refreshRaw)).orElseThrow();
+        stored.setFamilyExpiresAt(Instant.now().minusSeconds(5));
+        refreshTokenRepository.save(stored);
+
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", refreshRaw)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void concurrentRefreshWithinGraceWindow_returnsSameSessionWithoutRevokingFamily() throws Exception {
+        MvcResult loginResult = loginAdmin();
+        String firstRefreshRaw = extractCookieValue(loginResult, "chores_refresh_token");
+        assertNotNull(firstRefreshRaw);
+
+        RefreshToken initial = refreshTokenRepository.findByTokenHash(TokenHashUtil.sha256Hex(firstRefreshRaw)).orElseThrow();
+        String familyId = initial.getFamilyId();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch go = new CountDownLatch(1);
+
+            Future<RefreshTokenService.IssuedSession> f1 = executor.submit(() -> {
+                ready.countDown();
+                go.await(5, TimeUnit.SECONDS);
+                return refreshTokenService.rotateSession(firstRefreshRaw, "127.0.0.1", "tab-1");
+            });
+            Future<RefreshTokenService.IssuedSession> f2 = executor.submit(() -> {
+                ready.countDown();
+                go.await(5, TimeUnit.SECONDS);
+                return refreshTokenService.rotateSession(firstRefreshRaw, "127.0.0.1", "tab-2");
+            });
+
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+
+            RefreshTokenService.IssuedSession s1 = f1.get(10, TimeUnit.SECONDS);
+            RefreshTokenService.IssuedSession s2 = f2.get(10, TimeUnit.SECONDS);
+            assertEquals(s1.rawToken(), s2.rawToken());
+
+            List<RefreshToken> familyTokens = refreshTokenRepository.findByFamilyId(familyId);
+            long activeCount = familyTokens.stream().filter(t -> t.getRevokedAt() == null).count();
+            assertEquals(1, activeCount);
+
+            // Subsequent refresh using the rotated token still succeeds
+            mockMvc.perform(post("/api/v1.0/auth/refresh")
+                            .header(CSRF_HEADER, CSRF_VALUE)
+                            .header(HttpHeaders.ORIGIN, ORIGIN)
+                            .cookie(new Cookie("chores_refresh_token", s1.rawToken())))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void replayAfterGraceWindowOrAfterLogout_revokesSessionFamily() throws Exception {
+        // 1. Backdated rotated token past grace window triggers family revocation
+        MvcResult login1 = loginAdmin();
+        String firstRefreshRaw = extractCookieValue(login1, "chores_refresh_token");
+        MvcResult rotate1 = mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", firstRefreshRaw)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String secondRefreshRaw = extractCookieValue(rotate1, "chores_refresh_token");
+
+        RefreshToken oldToken = refreshTokenRepository.findByTokenHash(TokenHashUtil.sha256Hex(firstRefreshRaw)).orElseThrow();
+        oldToken.setRevokedAt(Instant.now().minusSeconds(60));
+        refreshTokenRepository.save(oldToken);
+
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", firstRefreshRaw)))
+                .andExpect(status().isUnauthorized());
+
         mockMvc.perform(post("/api/v1.0/auth/refresh")
                         .header(CSRF_HEADER, CSRF_VALUE)
                         .header(HttpHeaders.ORIGIN, ORIGIN)
                         .cookie(new Cookie("chores_refresh_token", secondRefreshRaw)))
                 .andExpect(status().isUnauthorized());
+
+        // 2. Logout invalidates grace reuse of previously rotated token immediately
+        MvcResult login2 = loginAdmin();
+        String t1 = extractCookieValue(login2, "chores_refresh_token");
+        MvcResult rotate2 = mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", t1)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String t2 = extractCookieValue(rotate2, "chores_refresh_token");
+
+        mockMvc.perform(post("/api/v1.0/auth/logout")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", t2)))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1.0/auth/refresh")
+                        .header(CSRF_HEADER, CSRF_VALUE)
+                        .header(HttpHeaders.ORIGIN, ORIGIN)
+                        .cookie(new Cookie("chores_refresh_token", t1)))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
     void logoutRevokesSessionFamilyAndClearsCookie() throws Exception {
-        MvcResult loginResult = mockMvc.perform(post("/api/v1.0/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"admin\",\"password\":\"" + ADMIN_PASS + "\"}"))
-                .andExpect(status().isOk())
-                .andReturn();
-
+        MvcResult loginResult = loginAdmin();
         String refreshRaw = extractCookieValue(loginResult, "chores_refresh_token");
 
         mockMvc.perform(post("/api/v1.0/auth/logout")
@@ -198,12 +403,17 @@ class AuthIntegrationTest {
                     .andExpect(jsonPath("$.message").value("Invalid username or password"));
         }
 
-        // Even correct password is now rejected while locked
+        // Verify account really is locked server-side
+        AdminUser admin = adminUserRepository.findByUsernameIgnoreCase(ADMIN_USER).orElseThrow();
+        assertNotNull(admin.getLockedUntil());
+        assertTrue(admin.getLockedUntil().isAfter(Instant.now()));
+
+        // Even correct password is now rejected while locked with generic error (no username enumeration)
         mockMvc.perform(post("/api/v1.0/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"admin\",\"password\":\"" + ADMIN_PASS + "\"}"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.message", containsString("locked")));
+                .andExpect(jsonPath("$.message").value("Invalid username or password"));
     }
 
     @Test
@@ -224,12 +434,7 @@ class AuthIntegrationTest {
 
     @Test
     void changePasswordUpdatesHashAndRevokesExistingSessions() throws Exception {
-        MvcResult loginResult = mockMvc.perform(post("/api/v1.0/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"admin\",\"password\":\"" + ADMIN_PASS + "\"}"))
-                .andExpect(status().isOk())
-                .andReturn();
-
+        MvcResult loginResult = loginAdmin();
         String accessToken = extractJsonField(loginResult.getResponse().getContentAsString(), "accessToken");
         String refreshRaw = extractCookieValue(loginResult, "chores_refresh_token");
         String newPass = "BrandNewStrongPassword456!";
@@ -258,6 +463,14 @@ class AuthIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"admin\",\"password\":\"" + newPass + "\"}"))
                 .andExpect(status().isOk());
+    }
+
+    private MvcResult loginAdmin() throws Exception {
+        return mockMvc.perform(post("/api/v1.0/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"" + ADMIN_PASS + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
     }
 
     static String extractJsonField(String json, String fieldName) {

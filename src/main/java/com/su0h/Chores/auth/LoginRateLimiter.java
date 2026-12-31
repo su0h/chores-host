@@ -1,5 +1,7 @@
 package com.su0h.Chores.auth;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.su0h.Chores.exceptions.RateLimitExceededException;
 import org.springframework.stereotype.Component;
 
@@ -7,15 +9,21 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class LoginRateLimiter {
+    private static final long MAX_TRACKED_IPS = 10_000;
+
     private final AuthProperties authProperties;
-    private final ConcurrentHashMap<String, Deque<Instant>> attemptsByIp = new ConcurrentHashMap<>();
+    private final Cache<String, Deque<Instant>> attemptsByIp;
 
     public LoginRateLimiter(AuthProperties authProperties) {
         this.authProperties = authProperties;
+        long windowSeconds = Math.max(1L, authProperties.getRateLimit().getWindowSeconds());
+        this.attemptsByIp = Caffeine.newBuilder()
+                .expireAfterAccess(Duration.ofSeconds(windowSeconds))
+                .maximumSize(MAX_TRACKED_IPS)
+                .build();
     }
 
     public void checkAndRecord(String ipAddress) {
@@ -25,7 +33,7 @@ public class LoginRateLimiter {
         Instant now = Instant.now();
         Instant cutoff = now.minus(window);
 
-        Deque<Instant> timestamps = attemptsByIp.computeIfAbsent(key, k -> new ArrayDeque<>());
+        Deque<Instant> timestamps = attemptsByIp.get(key, k -> new ArrayDeque<>());
         synchronized (timestamps) {
             while (!timestamps.isEmpty() && timestamps.peekFirst().isBefore(cutoff)) {
                 timestamps.removeFirst();
@@ -44,11 +52,11 @@ public class LoginRateLimiter {
 
     public void clear(String ipAddress) {
         if (ipAddress != null && !ipAddress.isBlank()) {
-            attemptsByIp.remove(ipAddress);
+            attemptsByIp.invalidate(ipAddress);
         }
     }
 
     public void resetAll() {
-        attemptsByIp.clear();
+        attemptsByIp.invalidateAll();
     }
 }

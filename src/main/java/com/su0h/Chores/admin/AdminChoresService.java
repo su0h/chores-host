@@ -314,7 +314,7 @@ public class AdminChoresService {
         return metadataRepository.findById(Metadata.Key.LAST_MODIFIED.name())
                 .map(Metadata::getValue)
                 .map(LocalDateTime::parse)
-                .orElseGet(this::touchLastModified);
+                .orElse(null);
     }
 
     private static String normalizeName(String raw, String fieldLabel) {

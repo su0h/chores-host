@@ -4,6 +4,7 @@ import com.su0h.Chores.auth.entities.AdminUser;
 import com.su0h.Chores.auth.repositories.AdminUserRepository;
 import com.su0h.Chores.exceptions.BadRequestException;
 import com.su0h.Chores.exceptions.ForbiddenException;
+import com.su0h.Chores.exceptions.ResourceNotFoundException;
 import com.su0h.Chores.exceptions.UnauthorizedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,7 +71,9 @@ public class LocalAuthService {
 
         if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
             passwordEncoder.matches(password, dummyHash);
-            throw new UnauthorizedException("Account is temporarily locked due to too many failed attempts");
+            logger.warn("Rejected login attempt for locked admin account '{}' until {}.",
+                    user.getUsername(), user.getLockedUntil());
+            throw new UnauthorizedException(INVALID_CREDENTIALS_MSG);
         }
 
         boolean matches = passwordEncoder.matches(password, user.getPasswordHash());
@@ -127,5 +130,22 @@ public class LocalAuthService {
 
         refreshTokenService.revokeAllForSubject(subject);
         logger.info("Password changed for local admin '{}'; revoked all active refresh sessions.", user.getUsername());
+    }
+
+    @Transactional
+    public void setUserEnabled(Long userId, boolean enabled) {
+        AdminUser user = adminUserRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Admin account not found with ID: " + userId));
+
+        user.setEnabled(enabled);
+        user.setUpdatedAt(Instant.now());
+        adminUserRepository.save(user);
+
+        if (!enabled) {
+            refreshTokenService.revokeAllForSubject("local:" + user.getId());
+            logger.info("Disabled local admin '{}' and revoked all active refresh sessions.", user.getUsername());
+        } else {
+            logger.info("Enabled local admin '{}'.", user.getUsername());
+        }
     }
 }

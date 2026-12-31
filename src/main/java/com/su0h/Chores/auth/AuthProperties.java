@@ -30,6 +30,18 @@ public class AuthProperties {
                     "JWT_SECRET must be set and at least 32 UTF-8 bytes long for HS256 signing."
             );
         }
+        if (jwt.getAccessTtlMinutes() < 1) {
+            throw new IllegalStateException("JWT_ACCESS_TTL_MINUTES must be at least 1.");
+        }
+        if (jwt.getRefreshTtlDays() < 1) {
+            throw new IllegalStateException("JWT_REFRESH_TTL_DAYS must be at least 1.");
+        }
+        if (jwt.getMaxSessionDays() < 1) {
+            throw new IllegalStateException("JWT_MAX_SESSION_DAYS must be at least 1.");
+        }
+        if (jwt.getRefreshGraceSeconds() < 0) {
+            throw new IllegalStateException("JWT_REFRESH_GRACE_SECONDS cannot be negative.");
+        }
 
         List<String> origins = getAllowedOrigins();
         if (origins.isEmpty()) {
@@ -163,6 +175,8 @@ public class AuthProperties {
         private String audience = "chores-admin";
         private long accessTtlMinutes = 15;
         private long refreshTtlDays = 7;
+        private long maxSessionDays = 30;
+        private long refreshGraceSeconds = 10;
 
         public String getSecret() { return secret; }
         public void setSecret(String secret) { this.secret = secret; }
@@ -174,6 +188,10 @@ public class AuthProperties {
         public void setAccessTtlMinutes(long accessTtlMinutes) { this.accessTtlMinutes = accessTtlMinutes; }
         public long getRefreshTtlDays() { return refreshTtlDays; }
         public void setRefreshTtlDays(long refreshTtlDays) { this.refreshTtlDays = refreshTtlDays; }
+        public long getMaxSessionDays() { return maxSessionDays; }
+        public void setMaxSessionDays(long maxSessionDays) { this.maxSessionDays = maxSessionDays; }
+        public long getRefreshGraceSeconds() { return refreshGraceSeconds; }
+        public void setRefreshGraceSeconds(long refreshGraceSeconds) { this.refreshGraceSeconds = refreshGraceSeconds; }
     }
 
     public static class Cookie {

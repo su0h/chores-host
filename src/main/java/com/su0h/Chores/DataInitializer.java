@@ -10,8 +10,6 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,9 +25,6 @@ public class DataInitializer implements CommandLineRunner {
 
     @Autowired
     private TaskAssignmentRepository taskAssignmentRepository;
-
-    @Autowired
-    private MetadataRepository metadataRepository;
 
     private final Logger logger = LoggerFactory.getLogger(DataInitializer.class);
 
@@ -62,13 +57,7 @@ public class DataInitializer implements CommandLineRunner {
             this.logger.info("Skipping demo persons/tasks/assignments seed (tables not empty)");
         }
 
-        if (!metadataRepository.existsById(Metadata.Key.LAST_MODIFIED.name())) {
-            metadataRepository.save(new Metadata(Metadata.Key.LAST_MODIFIED, LocalDateTime.now().toString()));
-        }
-        if (!metadataRepository.existsById(Metadata.Key.LAST_UNSHIFTED.name())) {
-            metadataRepository.save(new Metadata(Metadata.Key.LAST_UNSHIFTED, LocalDate.of(2024, 1, 1).toString()));
-        }
-
+        // Metadata keys are seeded across all profiles by MetadataBootstrapInitializer.
         this.logger.info("Database seed check done");
     }
 }

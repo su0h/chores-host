@@ -8,6 +8,7 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.su0h.Chores.auth.AuthProperties;
 import com.su0h.Chores.auth.PocketIdOidcService;
 import com.su0h.Chores.auth.TokenHashUtil;
 import com.sun.net.httpserver.HttpExchange;
@@ -55,6 +56,9 @@ class PocketIdOidcIntegrationTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private AuthProperties authProperties;
+
     @DynamicPropertySource
     static void configurePocketId(DynamicPropertyRegistry registry) throws Exception {
         signingKey = new RSAKeyGenerator(2048).keyID("test-pocket-key").generate();
@@ -96,11 +100,13 @@ class PocketIdOidcIntegrationTest {
             String email = (String) cfg.getOrDefault("email", "alice@home.arpa");
             String username = (String) cfg.getOrDefault("preferred_username", "alice");
             String nonce = (String) cfg.getOrDefault("nonce", lastNonce.get());
+            boolean omitEmailVerified = Boolean.TRUE.equals(cfg.get("omit_email_verified"));
+            Object emailVerified = cfg.getOrDefault("email_verified", Boolean.TRUE);
             @SuppressWarnings("unchecked")
             List<String> groups = (List<String>) cfg.getOrDefault("groups", List.of("chores-admins"));
 
             try {
-                JWTClaimsSet claims = new JWTClaimsSet.Builder()
+                JWTClaimsSet.Builder builder = new JWTClaimsSet.Builder()
                         .issuer(issuerUri)
                         .audience(CLIENT_ID)
                         .subject(sub)
@@ -108,10 +114,12 @@ class PocketIdOidcIntegrationTest {
                         .expirationTime(Date.from(Instant.now().plusSeconds(300)))
                         .claim("nonce", nonce)
                         .claim("email", email)
-                        .claim("email_verified", true)
                         .claim("preferred_username", username)
-                        .claim("groups", groups)
-                        .build();
+                        .claim("groups", groups);
+                if (!omitEmailVerified) {
+                    builder.claim("email_verified", emailVerified);
+                }
+                JWTClaimsSet claims = builder.build();
 
                 SignedJWT signedJwt = new SignedJWT(
                         new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(signingKey.getKeyID()).build(),
@@ -200,6 +208,152 @@ class PocketIdOidcIntegrationTest {
                 .andExpect(jsonPath("$.accessToken").isNotEmpty())
                 .andExpect(jsonPath("$.user.username").value("alice"))
                 .andExpect(jsonPath("$.user.authMethod").value("pocket-id"));
+    }
+
+    @Test
+    void pocketIdFlow_removedFromAllowlist_refreshRevokesSession() throws Exception {
+        AuthProperties.PocketId cfg = authProperties.getOidc().getPocketId();
+        String originalGroups = cfg.getAllowedGroups();
+        try {
+            MvcResult startResult = startLoginAndCaptureParams();
+            String state = queryParam(startResult.getResponse().getRedirectedUrl(), "state");
+            String bindingCookie = AuthIntegrationTest.extractCookieValue(startResult, PocketIdOidcService.BINDING_COOKIE_NAME);
+
+            nextTokenConfig.set(Map.of(
+                    "sub", "pocket-bob",
+                    "preferred_username", "bob",
+                    "email", "bob@home.arpa",
+                    "groups", List.of("chores-admins"),
+                    "nonce", lastNonce.get()
+            ));
+
+            MvcResult callbackResult = mockMvc.perform(get(PocketIdOidcService.CALLBACK_PATH)
+                            .param("code", "valid-auth-code")
+                            .param("state", state)
+                            .cookie(new Cookie(PocketIdOidcService.BINDING_COOKIE_NAME, bindingCookie)))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("http://localhost:4200/auth/callback"))
+                    .andReturn();
+            String firstRefresh = AuthIntegrationTest.extractCookieValue(callbackResult, "chores_refresh_token");
+
+            MvcResult refreshOk = mockMvc.perform(post("/api/v1.0/auth/refresh")
+                            .header("X-Requested-With", "chores-web")
+                            .header(HttpHeaders.ORIGIN, "http://localhost:4200")
+                            .cookie(new Cookie("chores_refresh_token", firstRefresh)))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String secondRefresh = AuthIntegrationTest.extractCookieValue(refreshOk, "chores_refresh_token");
+
+            // Remove user's group from allowlist
+            cfg.setAllowedGroups("other-admins");
+
+            mockMvc.perform(post("/api/v1.0/auth/refresh")
+                            .header("X-Requested-With", "chores-web")
+                            .header(HttpHeaders.ORIGIN, "http://localhost:4200")
+                            .cookie(new Cookie("chores_refresh_token", secondRefresh)))
+                    .andExpect(status().isUnauthorized());
+
+            // Family stays revoked even if group is later re-added
+            cfg.setAllowedGroups(originalGroups);
+            mockMvc.perform(post("/api/v1.0/auth/refresh")
+                            .header("X-Requested-With", "chores-web")
+                            .header(HttpHeaders.ORIGIN, "http://localhost:4200")
+                            .cookie(new Cookie("chores_refresh_token", secondRefresh)))
+                    .andExpect(status().isUnauthorized());
+        } finally {
+            cfg.setAllowedGroups(originalGroups);
+        }
+    }
+
+    @Test
+    void pocketIdFlow_emailAllowlist_requiresEmailVerifiedTrue() throws Exception {
+        AuthProperties.PocketId cfg = authProperties.getOidc().getPocketId();
+        String originalGroups = cfg.getAllowedGroups();
+        String originalEmails = cfg.getAllowedEmails();
+        try {
+            cfg.setAllowedGroups("");
+            cfg.setAllowedEmails("verified@home.arpa");
+
+            // Absent email_verified -> rejected
+            MvcResult start1 = startLoginAndCaptureParams();
+            nextTokenConfig.set(Map.of(
+                    "sub", "pocket-unattested",
+                    "preferred_username", "unattested",
+                    "email", "verified@home.arpa",
+                    "omit_email_verified", true,
+                    "groups", List.of(),
+                    "nonce", lastNonce.get()
+            ));
+            MvcResult cb1 = mockMvc.perform(get(PocketIdOidcService.CALLBACK_PATH)
+                            .param("code", "valid-auth-code")
+                            .param("state", queryParam(start1.getResponse().getRedirectedUrl(), "state"))
+                            .cookie(new Cookie(PocketIdOidcService.BINDING_COOKIE_NAME,
+                                    AuthIntegrationTest.extractCookieValue(start1, PocketIdOidcService.BINDING_COOKIE_NAME))))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("http://localhost:4200/login?error=oidc_unauthorized"))
+                    .andReturn();
+            assertNull(AuthIntegrationTest.extractCookieValue(cb1, "chores_refresh_token"));
+
+            // email_verified=false -> rejected
+            MvcResult start2 = startLoginAndCaptureParams();
+            nextTokenConfig.set(Map.of(
+                    "sub", "pocket-unverified",
+                    "preferred_username", "unverified",
+                    "email", "verified@home.arpa",
+                    "email_verified", false,
+                    "groups", List.of(),
+                    "nonce", lastNonce.get()
+            ));
+            MvcResult cb2 = mockMvc.perform(get(PocketIdOidcService.CALLBACK_PATH)
+                            .param("code", "valid-auth-code")
+                            .param("state", queryParam(start2.getResponse().getRedirectedUrl(), "state"))
+                            .cookie(new Cookie(PocketIdOidcService.BINDING_COOKIE_NAME,
+                                    AuthIntegrationTest.extractCookieValue(start2, PocketIdOidcService.BINDING_COOKIE_NAME))))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("http://localhost:4200/login?error=oidc_unauthorized"))
+                    .andReturn();
+            assertNull(AuthIntegrationTest.extractCookieValue(cb2, "chores_refresh_token"));
+
+            // email_verified=true -> allowed and refreshes cleanly
+            MvcResult start3 = startLoginAndCaptureParams();
+            nextTokenConfig.set(Map.of(
+                    "sub", "pocket-verified",
+                    "preferred_username", "verified",
+                    "email", "verified@home.arpa",
+                    "email_verified", true,
+                    "groups", List.of(),
+                    "nonce", lastNonce.get()
+            ));
+            MvcResult cb3 = mockMvc.perform(get(PocketIdOidcService.CALLBACK_PATH)
+                            .param("code", "valid-auth-code")
+                            .param("state", queryParam(start3.getResponse().getRedirectedUrl(), "state"))
+                            .cookie(new Cookie(PocketIdOidcService.BINDING_COOKIE_NAME,
+                                    AuthIntegrationTest.extractCookieValue(start3, PocketIdOidcService.BINDING_COOKIE_NAME))))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("http://localhost:4200/auth/callback"))
+                    .andReturn();
+            String refresh1 = AuthIntegrationTest.extractCookieValue(cb3, "chores_refresh_token");
+            assertNotNull(refresh1);
+
+            MvcResult refreshOk = mockMvc.perform(post("/api/v1.0/auth/refresh")
+                            .header("X-Requested-With", "chores-web")
+                            .header(HttpHeaders.ORIGIN, "http://localhost:4200")
+                            .cookie(new Cookie("chores_refresh_token", refresh1)))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String refresh2 = AuthIntegrationTest.extractCookieValue(refreshOk, "chores_refresh_token");
+
+            // Removing email from allowlist revokes refresh
+            cfg.setAllowedEmails("someone-else@home.arpa");
+            mockMvc.perform(post("/api/v1.0/auth/refresh")
+                            .header("X-Requested-With", "chores-web")
+                            .header(HttpHeaders.ORIGIN, "http://localhost:4200")
+                            .cookie(new Cookie("chores_refresh_token", refresh2)))
+                    .andExpect(status().isUnauthorized());
+        } finally {
+            cfg.setAllowedGroups(originalGroups);
+            cfg.setAllowedEmails(originalEmails);
+        }
     }
 
     @Test

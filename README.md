@@ -31,9 +31,11 @@ The backend fails closed on startup if `JWT_SECRET` is missing/weak (< 32 UTF-8 
 | `JWT_AUDIENCE` | `chores-admin` | JWT `aud` claim |
 | `JWT_ACCESS_TTL_MINUTES` | `15` | Short-lived access JWT lifetime |
 | `JWT_REFRESH_TTL_DAYS` | `7` | Rotating opaque refresh cookie lifetime |
+| `JWT_MAX_SESSION_DAYS` | `30` | Absolute maximum session family lifetime across rotations |
+| `JWT_REFRESH_GRACE_SECONDS` | `10` | Short grace window for concurrent refreshes of a just-rotated token (`0` disables) |
 | `AUTH_COOKIE_NAME` | `chores_refresh_token` | Refresh cookie name |
 | `AUTH_COOKIE_SECURE` | `true` | Set `false` only for local HTTP development |
-| `AUTH_COOKIE_SAMESITE` | `Lax` | Set `Strict` when served same-origin behind Nginx |
+| `AUTH_COOKIE_SAMESITE` | `Lax` | Requires same-site frontend/API; set `Strict` when served same-origin behind Nginx |
 | `AUTH_LOCAL_ENABLED` | `true` | Enable/disable local username/password sign-in |
 | `ADMIN_BOOTSTRAP_USERNAME` | — | Initial local admin username (used only when `admin_user` is empty) |
 | `ADMIN_BOOTSTRAP_PASSWORD` | — | Initial plaintext password (min 12 chars, hashed with Argon2id on boot) |
@@ -42,10 +44,26 @@ The backend fails closed on startup if `JWT_SECRET` is missing/weak (< 32 UTF-8 
 | `AUTH_LOCKOUT_MINUTES` | `15` | Account lockout duration |
 | `AUTH_RATE_LIMIT_MAX_ATTEMPTS` | `10` | Per-IP login attempts allowed per window |
 | `AUTH_RATE_LIMIT_WINDOW_SECONDS` | `300` | Sliding window duration in seconds |
+| `FORWARD_HEADERS_STRATEGY` | `native` | Enables proxy `X-Forwarded-*` handling so login rate limits track real client IPs |
+| `TRUSTED_PROXIES` | *(RFC1918 + loopback CIDRs)* | Comma-separated CIDRs/regex of reverse proxies trusted for `X-Forwarded-For` |
 | `FRONTEND_URL` | `http://localhost:4200` | Frontend redirect base (must match an entry in `CORS_ORIGINS`) |
-| `CORS_ORIGINS` | `http://localhost:4200,http://127.0.0.1:4200,https://chores.home.arpa` | Comma-separated explicit origins (no `*`) |
+| `CORS_ORIGINS` | `http://localhost:4200,http://127.0.0.1:4200,https://chores.home.arpa` | Comma-separated explicit origins (no `*`; replaces legacy `CORS_ORIGIN`) |
 | `DB_DDL_AUTO` | `update` | Set `none` if applying DDL manually |
 | `ERROR_INCLUDE_MESSAGE` | `never` | Avoid leaking internal exception details |
+
+### Migrating from `CORS_ORIGIN`
+
+The legacy `CORS_ORIGIN` environment variable (which previously defaulted to `*`) is no longer read by `chores-host`. Replace it with `CORS_ORIGINS` containing a comma-separated list of explicit `http://` or `https://` origins (wildcards are rejected because credentials/cookies are enabled).
+
+### Reverse Proxy & Rate Limiting
+
+`chores-host` enables `server.forward-headers-strategy=native` by default so Tomcat extracts the real client IP from `X-Forwarded-For` when running behind Traefik, Caddy, or Nginx. By default `TRUSTED_PROXIES` trusts RFC1918/private and loopback CIDRs only; in production, narrow `TRUSTED_PROXIES` to your reverse proxy's exact IP or subnet so untrusted peers cannot spoof `X-Forwarded-For`. Set `FORWARD_HEADERS_STRATEGY=none` if exposing the app directly without a reverse proxy.
+
+### Cookie `SameSite` & Frontend/API Topology
+
+The default `AUTH_COOKIE_SAMESITE=Lax` (and `Strict`) only sends the refresh cookie when `chores-web` and `chores-host` are **same-site** — either the same origin (e.g., proxying `/api/` through the frontend Nginx container) or sibling subdomains of the same registrable domain (e.g., `chores.example.com` and `api.example.com`). If your frontend and API live on different sites, either:
+- Proxy `/api/` through the frontend origin (**recommended** — also lets you use `AUTH_COOKIE_SAMESITE=Strict`), or
+- Set `AUTH_COOKIE_SAMESITE=None` together with `AUTH_COOKIE_SECURE=true` over HTTPS.
 
 ### Pocket ID (OIDC / OAuth 2.0 + PKCE) Setup
 
@@ -64,7 +82,7 @@ The backend fails closed on startup if `JWT_SECRET` is missing/weak (< 32 UTF-8 
 | `POCKET_ID_REDIRECT_URI` | `https://api.example.com/api/v1.0/auth/oidc/pocket-id/callback` | Must match Pocket ID exactly |
 | `POCKET_ID_SCOPES` | `openid profile email groups` | Requested OIDC scopes |
 | `POCKET_ID_ALLOWED_GROUPS` | `chores-admins` | Comma-separated Pocket ID groups allowed |
-| `POCKET_ID_ALLOWED_EMAILS` | `admin@example.com` | Comma-separated verified emails allowed |
+| `POCKET_ID_ALLOWED_EMAILS` | `admin@example.com` | Comma-separated verified emails allowed (`email_verified: true` required) |
 | `POCKET_ID_ALLOWED_SUBJECTS` | — | Comma-separated OIDC `sub` values allowed |
 | `POCKET_ID_ALLOW_ALL_CLIENT_USERS` | `false` | Set `true` only if relying strictly on Pocket ID's client Allowed Groups |
 
@@ -90,15 +108,23 @@ CREATE TABLE IF NOT EXISTS refresh_token (
     username VARCHAR(255) NOT NULL,
     auth_method VARCHAR(32) NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL,
+    family_expires_at TIMESTAMPTZ,
     revoked_at TIMESTAMPTZ,
     replaced_by_hash VARCHAR(64),
     created_at TIMESTAMPTZ NOT NULL,
     ip_address VARCHAR(64),
-    user_agent VARCHAR(255)
+    user_agent VARCHAR(255),
+    oidc_email VARCHAR(255),
+    oidc_groups VARCHAR(2000)
 );
 
 CREATE INDEX IF NOT EXISTS idx_refresh_token_family ON refresh_token (family_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_token_subject ON refresh_token (subject);
+
+-- Upgrade snippet for existing refresh_token tables:
+ALTER TABLE refresh_token ADD COLUMN IF NOT EXISTS family_expires_at TIMESTAMPTZ;
+ALTER TABLE refresh_token ADD COLUMN IF NOT EXISTS oidc_email VARCHAR(255);
+ALTER TABLE refresh_token ADD COLUMN IF NOT EXISTS oidc_groups VARCHAR(2000);
 ```
 
 ## API Endpoints (`/api/v1.0`)
