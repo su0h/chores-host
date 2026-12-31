@@ -22,10 +22,6 @@ env:
     first-rotation: "0 0 0 1 1 *"
     second-rotation: "0 0 17 1 1 *"
 
-holidays:
-  api:
-    base-url: http://localhost:9999
-
 auth:
   jwt:
     secret: test-jwt-secret-key-with-at-least-32-bytes-length-012345

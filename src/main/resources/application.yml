@@ -23,10 +23,6 @@ env:
     first-rotation: ${CRON_FIRST:0 0 0 * * *}
     second-rotation: ${CRON_SECOND:0 0 17 * * *}
 
-holidays:
-  api:
-    base-url: ${HOLIDAYS_API_ENDPOINT:https://holidays-api.home.anhoray.com}
-
 auth:
   jwt:
     secret: ${JWT_SECRET:}

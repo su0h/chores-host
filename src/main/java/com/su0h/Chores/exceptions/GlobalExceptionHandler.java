@@ -1,6 +1,5 @@
 package com.su0h.Chores.exceptions;
 
-import com.su0h.Chores.clients.exceptions.HolidayClientException;
 import com.su0h.Chores.entities.TaskAssignmentNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -86,11 +85,6 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorResponse> handleUnreadableBody(HttpMessageNotReadableException ex, HttpServletRequest request) {
         return buildResponse(HttpStatus.BAD_REQUEST, "Malformed request body", request);
-    }
-
-    @ExceptionHandler(HolidayClientException.class)
-    public ResponseEntity<ErrorResponse> handleHolidayClientException(HolidayClientException ex, HttpServletRequest request) {
-        return buildResponse(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage(), request);
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)

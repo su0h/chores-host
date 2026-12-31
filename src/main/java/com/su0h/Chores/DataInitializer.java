@@ -29,9 +29,6 @@ public class DataInitializer implements CommandLineRunner {
     private TaskAssignmentRepository taskAssignmentRepository;
 
     @Autowired
-    private HolidayRepository holidayRepository;
-
-    @Autowired
     private MetadataRepository metadataRepository;
 
     private final Logger logger = LoggerFactory.getLogger(DataInitializer.class);
@@ -72,33 +69,6 @@ public class DataInitializer implements CommandLineRunner {
             metadataRepository.save(new Metadata(Metadata.Key.LAST_UNSHIFTED, LocalDate.of(2024, 1, 1).toString()));
         }
 
-        if (holidayRepository.count() == 0) {
-            this.logger.info("Adding holidays...");
-            this.initializeHolidays();
-        }
-
         this.logger.info("Database seed check done");
-    }
-
-    private void initializeHolidays() {
-        // Source: https://www.rappler.com/nation/list-holidays-philippines-2024/
-        holidayRepository.save(new Holiday("New Year's Day", LocalDate.of(2024, 1, 1)));
-        holidayRepository.save(new Holiday("Chinese New Year", LocalDate.of(2024, 2, 9)));
-        holidayRepository.save(new Holiday("Maundy Thursday", LocalDate.of(2024, 3, 28)));
-        holidayRepository.save(new Holiday("Good Friday", LocalDate.of(2024, 3, 29)));
-        holidayRepository.save(new Holiday("Black Saturday", LocalDate.of(2024, 3, 30)));
-        holidayRepository.save(new Holiday("Araw ng Kagitingan", LocalDate.of(2024, 4, 9)));
-        holidayRepository.save(new Holiday("Labor Day", LocalDate.of(2024, 5, 1)));
-        holidayRepository.save(new Holiday("Independence Day", LocalDate.of(2024, 6, 12)));
-        holidayRepository.save(new Holiday("Ninoy Aquino Day", LocalDate.of(2024, 8, 21)));
-        holidayRepository.save(new Holiday("National Heroes Day", LocalDate.of(2024, 8, 26)));
-        holidayRepository.save(new Holiday("All Saints' Day", LocalDate.of(2024, 11, 1)));
-        holidayRepository.save(new Holiday("All Souls' Day", LocalDate.of(2024, 11, 2)));
-        holidayRepository.save(new Holiday("Bonifacio Day", LocalDate.of(2024, 11, 30)));
-        holidayRepository.save(new Holiday("Feast of the Immaculate Conception of Mary", LocalDate.of(2024, 12, 8)));
-        holidayRepository.save(new Holiday("Christmas Eve", LocalDate.of(2024, 12, 24)));
-        holidayRepository.save(new Holiday("Christmas Day", LocalDate.of(2024, 12, 25)));
-        holidayRepository.save(new Holiday("Rizal Day", LocalDate.of(2024, 12, 30)));
-        holidayRepository.save(new Holiday("Last Day of the Year", LocalDate.of(2024, 12, 31)));
     }
 }
