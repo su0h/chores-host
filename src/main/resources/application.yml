@@ -51,6 +51,17 @@ auth:
     window-seconds: ${AUTH_RATE_LIMIT_WINDOW_SECONDS:300}
   frontend-url: ${FRONTEND_URL:http://localhost:4200}
   cors-origins: ${CORS_ORIGINS:http://localhost:4200,http://127.0.0.1:4200,https://chores.home.arpa}
+  oidc:
+    pocket-id:
+      issuer-uri: ${POCKET_ID_ISSUER_URI:}
+      client-id: ${POCKET_ID_CLIENT_ID:}
+      client-secret: ${POCKET_ID_CLIENT_SECRET:}
+      redirect-uri: ${POCKET_ID_REDIRECT_URI:}
+      scopes: ${POCKET_ID_SCOPES:openid profile email groups}
+      allowed-groups: ${POCKET_ID_ALLOWED_GROUPS:}
+      allowed-emails: ${POCKET_ID_ALLOWED_EMAILS:}
+      allowed-subjects: ${POCKET_ID_ALLOWED_SUBJECTS:}
+      allow-all-client-users: ${POCKET_ID_ALLOW_ALL_CLIENT_USERS:false}
 
 logging:
   structured:

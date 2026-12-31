@@ -6,6 +6,7 @@ import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.DelegatingPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.client.RestClient;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -19,5 +20,10 @@ public class SecurityBeansConfig {
         encoders.put("argon2", Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8());
         encoders.put("bcrypt", new BCryptPasswordEncoder(12));
         return new DelegatingPasswordEncoder("argon2", encoders);
+    }
+
+    @Bean
+    public RestClient oidcRestClient() {
+        return RestClient.create();
     }
 }

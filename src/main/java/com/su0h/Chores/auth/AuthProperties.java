@@ -8,6 +8,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Component
 @ConfigurationProperties(prefix = "auth")
@@ -18,6 +20,7 @@ public class AuthProperties {
     private RateLimit rateLimit = new RateLimit();
     private String frontendUrl = "http://localhost:4200";
     private String corsOrigins = "http://localhost:4200,http://127.0.0.1:4200,https://chores.home.arpa";
+    private Oidc oidc = new Oidc();
 
     @PostConstruct
     void validate() {
@@ -61,6 +64,37 @@ public class AuthProperties {
                     "FRONTEND_URL origin (" + frontendOrigin + ") must be listed in CORS_ORIGINS."
             );
         }
+
+        PocketId pocketId = oidc.getPocketId();
+        boolean anyPocketIdField = isNotBlank(pocketId.getIssuerUri())
+                || isNotBlank(pocketId.getClientId())
+                || isNotBlank(pocketId.getRedirectUri());
+        if (anyPocketIdField) {
+            if (!isNotBlank(pocketId.getIssuerUri())
+                    || !isNotBlank(pocketId.getClientId())
+                    || !isNotBlank(pocketId.getRedirectUri())) {
+                throw new IllegalStateException(
+                        "Pocket ID OIDC requires POCKET_ID_ISSUER_URI, POCKET_ID_CLIENT_ID, and POCKET_ID_REDIRECT_URI."
+                );
+            }
+            validateHttpUri(pocketId.getIssuerUri(), "POCKET_ID_ISSUER_URI");
+            validateHttpUri(pocketId.getRedirectUri(), "POCKET_ID_REDIRECT_URI");
+
+            boolean hasAllowList = !pocketId.getAllowedGroupSet().isEmpty()
+                    || !pocketId.getAllowedEmailSet().isEmpty()
+                    || !pocketId.getAllowedSubjectSet().isEmpty();
+            if (!hasAllowList && !pocketId.isAllowAllClientUsers()) {
+                throw new IllegalStateException(
+                        "Pocket ID OIDC is fail-closed: configure POCKET_ID_ALLOWED_GROUPS, POCKET_ID_ALLOWED_EMAILS, " +
+                                "POCKET_ID_ALLOWED_SUBJECTS, or explicitly set POCKET_ID_ALLOW_ALL_CLIENT_USERS=true."
+                );
+            }
+        }
+    }
+
+    public boolean isPocketIdEnabled() {
+        PocketId p = oidc.getPocketId();
+        return isNotBlank(p.getIssuerUri()) && isNotBlank(p.getClientId()) && isNotBlank(p.getRedirectUri());
     }
 
     public List<String> getAllowedOrigins() {
@@ -132,6 +166,8 @@ public class AuthProperties {
     public void setFrontendUrl(String frontendUrl) { this.frontendUrl = frontendUrl; }
     public String getCorsOrigins() { return corsOrigins; }
     public void setCorsOrigins(String corsOrigins) { this.corsOrigins = corsOrigins; }
+    public Oidc getOidc() { return oidc; }
+    public void setOidc(Oidc oidc) { this.oidc = oidc; }
 
     public static class Jwt {
         private String secret = "";
@@ -201,5 +237,59 @@ public class AuthProperties {
         public void setMaxAttempts(int maxAttempts) { this.maxAttempts = maxAttempts; }
         public long getWindowSeconds() { return windowSeconds; }
         public void setWindowSeconds(long windowSeconds) { this.windowSeconds = windowSeconds; }
+    }
+
+    public static class Oidc {
+        private PocketId pocketId = new PocketId();
+
+        public PocketId getPocketId() { return pocketId; }
+        public void setPocketId(PocketId pocketId) { this.pocketId = pocketId; }
+    }
+
+    public static class PocketId {
+        private String issuerUri = "";
+        private String clientId = "";
+        private String clientSecret = "";
+        private String redirectUri = "";
+        private String scopes = "openid profile email groups";
+        private String allowedGroups = "";
+        private String allowedEmails = "";
+        private String allowedSubjects = "";
+        private boolean allowAllClientUsers = false;
+
+        public Set<String> getAllowedGroupSet() {
+            return splitCsv(allowedGroups).stream()
+                    .map(String::toLowerCase)
+                    .collect(Collectors.toSet());
+        }
+
+        public Set<String> getAllowedEmailSet() {
+            return splitCsv(allowedEmails).stream()
+                    .map(String::toLowerCase)
+                    .collect(Collectors.toSet());
+        }
+
+        public Set<String> getAllowedSubjectSet() {
+            return Set.copyOf(splitCsv(allowedSubjects));
+        }
+
+        public String getIssuerUri() { return issuerUri; }
+        public void setIssuerUri(String issuerUri) { this.issuerUri = issuerUri; }
+        public String getClientId() { return clientId; }
+        public void setClientId(String clientId) { this.clientId = clientId; }
+        public String getClientSecret() { return clientSecret; }
+        public void setClientSecret(String clientSecret) { this.clientSecret = clientSecret; }
+        public String getRedirectUri() { return redirectUri; }
+        public void setRedirectUri(String redirectUri) { this.redirectUri = redirectUri; }
+        public String getScopes() { return scopes; }
+        public void setScopes(String scopes) { this.scopes = scopes; }
+        public String getAllowedGroups() { return allowedGroups; }
+        public void setAllowedGroups(String allowedGroups) { this.allowedGroups = allowedGroups; }
+        public String getAllowedEmails() { return allowedEmails; }
+        public void setAllowedEmails(String allowedEmails) { this.allowedEmails = allowedEmails; }
+        public String getAllowedSubjects() { return allowedSubjects; }
+        public void setAllowedSubjects(String allowedSubjects) { this.allowedSubjects = allowedSubjects; }
+        public boolean isAllowAllClientUsers() { return allowAllClientUsers; }
+        public void setAllowAllClientUsers(boolean allowAllClientUsers) { this.allowAllClientUsers = allowAllClientUsers; }
     }
 }

@@ -47,3 +47,14 @@ auth:
     window-seconds: 300
   frontend-url: http://localhost:4200
   cors-origins: http://localhost:4200,http://127.0.0.1:4200
+  oidc:
+    pocket-id:
+      issuer-uri: ""
+      client-id: ""
+      client-secret: ""
+      redirect-uri: ""
+      scopes: openid profile email groups
+      allowed-groups: ""
+      allowed-emails: ""
+      allowed-subjects: ""
+      allow-all-client-users: false

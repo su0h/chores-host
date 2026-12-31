@@ -71,6 +71,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1.0/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1.0/auth/refresh").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1.0/auth/logout").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1.0/auth/oidc/pocket-id/login").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1.0/auth/oidc/pocket-id/callback").permitAll()
                         // Protected admin & rotation endpoints
                         .requestMatchers(HttpMethod.POST, "/api/v1.0/task-assignments/shift").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1.0/task-assignments/unshift").hasRole("ADMIN")

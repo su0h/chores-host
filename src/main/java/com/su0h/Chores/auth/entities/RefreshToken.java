@@ -53,6 +53,12 @@ public class RefreshToken {
     @Column(name = "user_agent", length = 255)
     private String userAgent;
 
+    @Column(name = "oidc_email", length = 255)
+    private String oidcEmail;
+
+    @Column(name = "oidc_groups", length = 2000)
+    private String oidcGroups;
+
     protected RefreshToken() {}
 
     public RefreshToken(
@@ -66,7 +72,7 @@ public class RefreshToken {
             String ipAddress,
             String userAgent
     ) {
-        this(tokenHash, familyId, subject, username, authMethod, expiresAt, null, createdAt, ipAddress, userAgent);
+        this(tokenHash, familyId, subject, username, authMethod, expiresAt, null, createdAt, ipAddress, userAgent, null, null);
     }
 
     public RefreshToken(
@@ -79,7 +85,9 @@ public class RefreshToken {
             Instant familyExpiresAt,
             Instant createdAt,
             String ipAddress,
-            String userAgent
+            String userAgent,
+            String oidcEmail,
+            String oidcGroups
     ) {
         this.tokenHash = tokenHash;
         this.familyId = familyId;
@@ -91,6 +99,8 @@ public class RefreshToken {
         this.createdAt = createdAt;
         this.ipAddress = ipAddress;
         this.userAgent = userAgent;
+        this.oidcEmail = oidcEmail;
+        this.oidcGroups = oidcGroups;
     }
 
     public Long getId() { return id; }
@@ -109,4 +119,6 @@ public class RefreshToken {
     public Instant getCreatedAt() { return createdAt; }
     public String getIpAddress() { return ipAddress; }
     public String getUserAgent() { return userAgent; }
+    public String getOidcEmail() { return oidcEmail; }
+    public String getOidcGroups() { return oidcGroups; }
 }
