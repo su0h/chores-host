@@ -9,6 +9,6 @@ import org.springframework.data.repository.query.Param;
 import java.time.LocalDate;
 
 public interface MetadataRepository extends JpaRepository<Metadata, String> {
-    @Query(value = "SELECT value FROM metadata WHERE key = :key", nativeQuery = true)
+    @Query("SELECT m.value FROM Metadata m WHERE m.key = :key")
     String findValueByKey(@Param("key") String key);
 }

@@ -4,7 +4,7 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
     hibernate:
-      ddl-auto: none
+      ddl-auto: ${DB_DDL_AUTO:update}
       show-sql: true
   datasource:
     url: ${DB_URL}
@@ -15,7 +15,7 @@ spring:
 
 server:
   error:
-    include-message: always
+    include-message: ${ERROR_INCLUDE_MESSAGE:never}
 
 env:
   cors-origin: ${CORS_ORIGIN:*}
@@ -26,6 +26,41 @@ env:
 holidays:
   api:
     base-url: ${HOLIDAYS_API_ENDPOINT:https://holidays-api.home.anhoray.com}
+
+auth:
+  jwt:
+    secret: ${JWT_SECRET:}
+    issuer: ${JWT_ISSUER:chores-host}
+    audience: ${JWT_AUDIENCE:chores-admin}
+    access-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES:15}
+    refresh-ttl-days: ${JWT_REFRESH_TTL_DAYS:7}
+  cookie:
+    name: ${AUTH_COOKIE_NAME:chores_refresh_token}
+    secure: ${AUTH_COOKIE_SECURE:true}
+    same-site: ${AUTH_COOKIE_SAMESITE:Lax}
+  local:
+    enabled: ${AUTH_LOCAL_ENABLED:true}
+    bootstrap-username: ${ADMIN_BOOTSTRAP_USERNAME:}
+    bootstrap-password: ${ADMIN_BOOTSTRAP_PASSWORD:}
+    bootstrap-password-hash: ${ADMIN_BOOTSTRAP_PASSWORD_HASH:}
+    max-failed-attempts: ${AUTH_MAX_FAILED_ATTEMPTS:5}
+    lockout-minutes: ${AUTH_LOCKOUT_MINUTES:15}
+  rate-limit:
+    max-attempts: ${AUTH_RATE_LIMIT_MAX_ATTEMPTS:10}
+    window-seconds: ${AUTH_RATE_LIMIT_WINDOW_SECONDS:300}
+  frontend-url: ${FRONTEND_URL:http://localhost:4200}
+  cors-origins: ${CORS_ORIGINS:${CORS_ORIGIN:http://localhost:4200,http://127.0.0.1:4200,https://chores.home.arpa}}
+  oidc:
+    pocket-id:
+      issuer-uri: ${POCKET_ID_ISSUER_URI:}
+      client-id: ${POCKET_ID_CLIENT_ID:}
+      client-secret: ${POCKET_ID_CLIENT_SECRET:}
+      redirect-uri: ${POCKET_ID_REDIRECT_URI:}
+      scopes: ${POCKET_ID_SCOPES:openid profile email groups}
+      allowed-groups: ${POCKET_ID_ALLOWED_GROUPS:}
+      allowed-emails: ${POCKET_ID_ALLOWED_EMAILS:}
+      allowed-subjects: ${POCKET_ID_ALLOWED_SUBJECTS:}
+      allow-all-client-users: ${POCKET_ID_ALLOW_ALL_CLIENT_USERS:false}
 
 logging:
   structured:

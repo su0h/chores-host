@@ -74,31 +74,79 @@ public class TaskAssignmentService {
 
         List<TaskAssignment> taskAssignments = taskAssignmentRepository.findAllByOrderByPersonIdAsc();
 
+        if (cycleSize == 0 || taskAssignments.isEmpty()) {
+            this.logger.info("Skipping task assignment shift (tasks={}, assignments={})", cycleSize, taskAssignments.size());
+            return new TaskAssignmentResponse(
+                    metadataService.getLastModifiedDate(),
+                    this.fetchSimplifiedTaskAssignments()
+            );
+        }
+
+        List<Task> nextTasks = new ArrayList<>(taskAssignments.size());
         for (TaskAssignment ta : taskAssignments) {
-            int currentIndex = ta.getTask().getSequence();
+            int currentIndex = findTaskIndex(tasks, ta.getTask());
             int nextIndex = Math.floorMod(currentIndex + (shiftForward ? 1 : -1), cycleSize);
-            ta.setTask(tasks.get(nextIndex));
+            nextTasks.add(tasks.get(nextIndex));
+        }
+
+        // Clear task references and flush first so JPA/SQL unique constraints on task_id never collide during rotation.
+        if (taskAssignments.size() > 1) {
+            for (TaskAssignment ta : taskAssignments) {
+                if (ta.getId() != null) {
+                    ta.setTask(null);
+                }
+            }
+            boolean hasPersistedRows = taskAssignments.stream().anyMatch(ta -> ta.getId() != null);
+            if (hasPersistedRows) {
+                taskAssignmentRepository.saveAllAndFlush(taskAssignments);
+            }
+        }
+
+        for (int i = 0; i < taskAssignments.size(); i++) {
+            TaskAssignment ta = taskAssignments.get(i);
+            ta.setTask(nextTasks.get(i));
             ta.setStatus(TaskAssignment.Status.PENDING);
         }
 
         // Update Last Modified date
         metadataRepository.save(new Metadata(Metadata.Key.LAST_MODIFIED, LocalDateTime.now().toString()));
 
-        if (!shiftForward)
+        if (!shiftForward) {
             metadataRepository.save(new Metadata(Metadata.Key.LAST_UNSHIFTED, LocalDate.now().toString()));
+        }
 
         // Save updated task assignments
         taskAssignmentRepository.saveAll(taskAssignments);
 
-        if (shiftForward)
+        if (shiftForward) {
             this.logger.info("Task assignments shifted successfully");
-        else
+        } else {
             this.logger.info("Task assignments unshifted successfully");
+        }
 
         return new TaskAssignmentResponse(
                 metadataService.getLastModifiedDate(),
                 this.fetchSimplifiedTaskAssignments()
         );
+    }
+
+    private int findTaskIndex(List<Task> tasks, Task currentTask) {
+        if (currentTask == null) {
+            return 0;
+        }
+        if (currentTask.getId() != null) {
+            for (int i = 0; i < tasks.size(); i++) {
+                if (currentTask.getId().equals(tasks.get(i).getId())) {
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < tasks.size(); i++) {
+            if (tasks.get(i) == currentTask) {
+                return i;
+            }
+        }
+        return currentTask.getSequence();
     }
 
     public TaskAcknowledgeResponse getAcknowledgeInfo(Long taskId) {

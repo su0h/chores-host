@@ -1,51 +1,125 @@
 <img title="Logo" alt="Logo" src="/screenshots/Chores-Logo.png">
 
-# Chores
-**Chores** is a chore-tracking full-stack web application that I built solely for *practice* (and potentially for personal household use). It simply displays the chore assignments for the day with the help of both Spring Boot and Angular. This repository contains the *backend* aspect of this project (proceed [here](https://www.github.com/su0h/chores-web) for the *frontend* repository).
+# Chores Host (`chores-host`)
 
-For now, task assignments only shift among the concerned individuals - once during weekdays (for evening chores) and *potentially* twice during weekends + holidays (for afternoon + evening chores). "Potentially" because sometimes, no afternoon chores are needed here at home. For example: 
+Spring Boot backend for **Chores** — providing public chore display + QR check-in endpoints alongside authenticated admin endpoints (JWT + rotating `HttpOnly` refresh cookies, supporting both local Argon2id password login and Pocket ID OIDC/OAuth 2.0 with PKCE).
 
-| Day 1                  | Day 2                  | Day 3                  |
-|------------------------|------------------------|------------------------|
-| Person A: Sweep Floors | Person A: Clean Tables | Person A: Wash Dishes  |
-| Person B: Clean Tables | Person B: Wash Dishes  | Person B: Sweep Floors |
-| Person C: Wash Dishes  | Person C: Sweep Floors | Person C: Clean Tables |
+## Running with Docker
 
-## ...but why?
-For context, there are three (3) of us who are sharing the chore workload here at home. Each person normally has one task to do at a time, and the task assignment "shifts" on a daily basis to rotate the tasks among us (twice if it is a weekend or a holiday). 
-
-More often than not, everyone here in the household is unable to keep track of the task assignments for the day. *Quite weird if you think of it.* Every evening, someone would be asking "Sino hain?" *Who will prepare the dining table?* "Sino ligpit?" *Who will clean up the dining table?* "Sino hugas?" *Who will wash the dishes?*
-
-This "collective second-guessing" can sometimes be a tedious scenario to deal with. As such, as a part of my personal desire to automate as many things as possible here at home, I have decided to work on **Chores** for the convenient dissemination of information re: the chore assignment for the day.
-
-*P.S. I decided to add a Spring Boot backend since I needed to keep track of the current state of task assignments, and I also needed to keep track of when to shift once or twice (or even undo a shift when no chores were done for a certain schedule; this required a database). I simply could not make this work with an Angular frontend alone.*
-
-## Installation
-1. Build a Docker image using the Dockerfile provided at the root directory of the project: `docker build -t <image_name> .`
-2. Run the image in a container with the following command: `docker run -p 8080:8080 -e DB_USER_NAME=<db_username> -e DB_PASSWORD=<db_user_password> -e DB_URL=<postgres_jdbc_url> -e TZ=<local_timezone> <image_name>`
-3. Access the API via `http://localhost:8080/api/v1.0/...`
-4. Ensure that the Postgres database (with a `chores` database) is running as well
-
-## API Usage
-As of `v1.0`, there are only two (2) ways to interact with the API:
-1. A `GET` request to `.../task-assignments` will return a JSON with the following structure:
+```bash
+docker build -t chores-host .
+docker run -p 8080:8080 \
+  -e DB_URL=jdbc:postgresql://host.docker.internal:5432/chores \
+  -e DB_USER_NAME=postgres \
+  -e DB_PASSWORD=secret \
+  -e JWT_SECRET="<at-least-32-random-bytes>" \
+  -e ADMIN_BOOTSTRAP_USERNAME=admin \
+  -e ADMIN_BOOTSTRAP_PASSWORD="<strong-password-12+-chars>" \
+  -e FRONTEND_URL=https://chores.home.arpa \
+  -e CORS_ORIGINS=https://chores.home.arpa \
+  chores-host
 ```
-{
-    "lastModified": STRING, 
-    "taskAssignments": [
-        {
-            "personName": STRING, 
-            "taskName": STRING
-        }, 
-        ...
-    ]
-}
-```
-Notes:
-- `lastModified` corresponds to the last date-time that the chore rotation was modified (i.e., `2024-01-26T00:00:00.020124202`)
-- `taskAssignments` correspodns to an array of chore assignments
-    - Each chore assignment object contains a `personName` (the assignee's name) and a `taskName` (the task assigned)
 
-2. A `POST` request to `.../task-assignments/unshift` will "unshift" the task assignments and will return a JSON with the same structure as above.
-Notes:
-- Currently, the normal method of task shifting is as follows: `P1:T1 P2:T2 P3:T3` to `P1:T2 P2:T3 P3:T1`. Thus, the inverse of this would be: `P1:T2 P2:T3 P3:T1` to `P1:T1 P2:T2 P3:T3`. 
+## Authentication & Security Configuration
+
+The backend fails closed on startup if `JWT_SECRET` is missing/weak (< 32 UTF-8 bytes), if `CORS_ORIGINS` contains `*`, or if neither local login nor Pocket ID is properly configured.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `JWT_SECRET` | *(required)* | HS256 signing key, minimum 32 UTF-8 bytes |
+| `JWT_ISSUER` | `chores-host` | JWT `iss` claim |
+| `JWT_AUDIENCE` | `chores-admin` | JWT `aud` claim |
+| `JWT_ACCESS_TTL_MINUTES` | `15` | Short-lived access JWT lifetime |
+| `JWT_REFRESH_TTL_DAYS` | `7` | Rotating opaque refresh cookie lifetime |
+| `AUTH_COOKIE_NAME` | `chores_refresh_token` | Refresh cookie name |
+| `AUTH_COOKIE_SECURE` | `true` | Set `false` only for local HTTP development |
+| `AUTH_COOKIE_SAMESITE` | `Lax` | Set `Strict` when served same-origin behind Nginx |
+| `AUTH_LOCAL_ENABLED` | `true` | Enable/disable local username/password sign-in |
+| `ADMIN_BOOTSTRAP_USERNAME` | — | Initial local admin username (used only when `admin_user` is empty) |
+| `ADMIN_BOOTSTRAP_PASSWORD` | — | Initial plaintext password (min 12 chars, hashed with Argon2id on boot) |
+| `ADMIN_BOOTSTRAP_PASSWORD_HASH` | — | Alternative pre-hashed password (`{argon2}...` or `{bcrypt}...`) |
+| `AUTH_MAX_FAILED_ATTEMPTS` | `5` | Consecutive failures before account lockout |
+| `AUTH_LOCKOUT_MINUTES` | `15` | Account lockout duration |
+| `AUTH_RATE_LIMIT_MAX_ATTEMPTS` | `10` | Per-IP login attempts allowed per window |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | `300` | Sliding window duration in seconds |
+| `FRONTEND_URL` | `http://localhost:4200` | Frontend redirect base (must match an entry in `CORS_ORIGINS`) |
+| `CORS_ORIGINS` | `http://localhost:4200,http://127.0.0.1:4200,https://chores.home.arpa` | Comma-separated explicit origins (no `*`) |
+| `DB_DDL_AUTO` | `update` | Set `none` if applying DDL manually |
+| `ERROR_INCLUDE_MESSAGE` | `never` | Avoid leaking internal exception details |
+
+### Pocket ID (OIDC / OAuth 2.0 + PKCE) Setup
+
+1. In Pocket ID, go to **Administration → Clients → Add client**.
+2. Choose **Confidential** (recommended, with PKCE enabled) or **Public** (PKCE enforced automatically).
+3. Add the Callback URL:
+   `https://<your-chores-host>/api/v1.0/auth/oidc/pocket-id/callback`
+   (for local dev: `http://localhost:8080/api/v1.0/auth/oidc/pocket-id/callback`).
+4. Configure environment variables on `chores-host`:
+
+| Variable | Example | Notes |
+|---|---|---|
+| `POCKET_ID_ISSUER_URI` | `https://id.example.com` | Base Pocket ID issuer URL |
+| `POCKET_ID_CLIENT_ID` | `<uuid>` | Client ID from Pocket ID |
+| `POCKET_ID_CLIENT_SECRET` | `<secret>` | Optional; omit for Public PKCE clients |
+| `POCKET_ID_REDIRECT_URI` | `https://api.example.com/api/v1.0/auth/oidc/pocket-id/callback` | Must match Pocket ID exactly |
+| `POCKET_ID_SCOPES` | `openid profile email groups` | Requested OIDC scopes |
+| `POCKET_ID_ALLOWED_GROUPS` | `chores-admins` | Comma-separated Pocket ID groups allowed |
+| `POCKET_ID_ALLOWED_EMAILS` | `admin@example.com` | Comma-separated verified emails allowed |
+| `POCKET_ID_ALLOWED_SUBJECTS` | — | Comma-separated OIDC `sub` values allowed |
+| `POCKET_ID_ALLOW_ALL_CLIENT_USERS` | `false` | Set `true` only if relying strictly on Pocket ID's client Allowed Groups |
+
+### Manual PostgreSQL DDL (when `DB_DDL_AUTO=none`)
+
+```sql
+CREATE TABLE IF NOT EXISTS admin_user (
+    id BIGSERIAL PRIMARY KEY,
+    username VARCHAR(100) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS refresh_token (
+    id BIGSERIAL PRIMARY KEY,
+    token_hash VARCHAR(64) NOT NULL UNIQUE,
+    family_id VARCHAR(64) NOT NULL,
+    subject VARCHAR(255) NOT NULL,
+    username VARCHAR(255) NOT NULL,
+    auth_method VARCHAR(32) NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ,
+    replaced_by_hash VARCHAR(64),
+    created_at TIMESTAMPTZ NOT NULL,
+    ip_address VARCHAR(64),
+    user_agent VARCHAR(255)
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_token_family ON refresh_token (family_id);
+CREATE INDEX IF NOT EXISTS idx_refresh_token_subject ON refresh_token (subject);
+```
+
+## API Endpoints (`/api/v1.0`)
+
+| Group | Method & Path | Auth |
+|---|---|---|
+| **Public** | `GET /task-assignments` | Public |
+| | `GET / POST /task-assignments/acknowledge/{taskId}` | Public (QR check-in) |
+| **Auth** | `GET /auth/config` | Public |
+| | `POST /auth/login` | Public (rate-limited) |
+| | `POST /auth/refresh` | Refresh cookie + `X-Requested-With: chores-web` + `Origin`/`Referer` |
+| | `POST /auth/logout` | Refresh cookie + `X-Requested-With: chores-web` + `Origin`/`Referer` |
+| | `GET /auth/oidc/pocket-id/login` | Public |
+| | `GET /auth/oidc/pocket-id/callback` | `state` + binding cookie |
+| | `GET /auth/me` | `Bearer JWT` (`ROLE_ADMIN`) |
+| | `POST /auth/change-password` | `Bearer JWT` (`ROLE_ADMIN`, local accounts only) |
+| **Rotation** | `POST /task-assignments/shift` | `Bearer JWT` (`ROLE_ADMIN`) |
+| | `POST /task-assignments/unshift` | `Bearer JWT` (`ROLE_ADMIN`) |
+| **Admin CRUD** | `GET / POST / PUT /{id} / DELETE /{id}` on `/admin/persons` | `Bearer JWT` (`ROLE_ADMIN`) |
+| | `GET / POST / PUT /{id} / DELETE /{id}` on `/admin/tasks` | `Bearer JWT` (`ROLE_ADMIN`) |
+| | `GET / POST / PUT /{id} / DELETE /{id}` on `/admin/task-assignments` | `Bearer JWT` (`ROLE_ADMIN`) |
+| | `POST /admin/task-assignments/swap` | `Bearer JWT` (`ROLE_ADMIN`) |
+
+`DELETE /admin/persons/{id}` and `DELETE /admin/tasks/{id}` return `409 Conflict` when currently assigned unless `?unassign=true` is passed.

@@ -3,7 +3,6 @@ package com.su0h.Chores;
 import com.su0h.Chores.entities.*;
 import com.su0h.Chores.repositories.*;
 import jakarta.transaction.Transactional;
-import org.hibernate.cfg.Environment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,7 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Component
-@Profile("dev")
+@Profile({"dev", "DEV"})
 public class DataInitializer implements CommandLineRunner {
 
     @Autowired
@@ -35,48 +34,50 @@ public class DataInitializer implements CommandLineRunner {
     @Autowired
     private MetadataRepository metadataRepository;
 
-    private Logger logger = LoggerFactory.getLogger(DataInitializer.class);
+    private final Logger logger = LoggerFactory.getLogger(DataInitializer.class);
 
     @Override
     @Transactional
-    public void run(String... args) throws Exception {
-        this.logger.info("Initializing database content...");
+    public void run(String... args) {
+        this.logger.info("Checking database seed state...");
 
-        this.logger.info("Adding persons...");
-        // Create Persons
-        List<Person> personList = new ArrayList<>();
+        if (personRepository.count() == 0 && taskRepository.count() == 0 && taskAssignmentRepository.count() == 0) {
+            this.logger.info("Adding demo persons...");
+            List<Person> personList = new ArrayList<>();
+            personList.add(new Person("Alice"));
+            personList.add(new Person("Bob"));
+            personList.add(new Person("Charlie"));
+            personRepository.saveAll(personList);
 
-        personList.add(new Person("Alice"));
-        personList.add(new Person("Bob"));
-        personList.add(new Person("Charlie"));
+            this.logger.info("Adding demo tasks with explicit rotation sequences...");
+            List<Task> taskList = new ArrayList<>();
+            taskList.add(new Task("Hain", 0));
+            taskList.add(new Task("Ligpit", 1));
+            taskList.add(new Task("Hugas", 2));
+            taskRepository.saveAll(taskList);
 
-        personRepository.saveAll(personList);
-
-        this.logger.info("Adding tasks...");
-        // Create Tasks
-        List<Task> taskList = new ArrayList<>();
-
-        taskList.add(new Task("Hain"));
-        taskList.add(new Task("Ligpit"));
-        taskList.add(new Task("Hugas"));
-
-        taskRepository.saveAll(taskList);
-
-        this.logger.info("Adding task assignments...");
-        // Create and save Task Assignments
-        for (int i = 0; i < personList.size(); i++) {
-            TaskAssignment taskAssignment = new TaskAssignment(personList.get(i), taskList.get(i));
-            taskAssignmentRepository.save(taskAssignment);
+            this.logger.info("Adding demo task assignments...");
+            for (int i = 0; i < personList.size(); i++) {
+                TaskAssignment taskAssignment = new TaskAssignment(personList.get(i), taskList.get(i));
+                taskAssignmentRepository.save(taskAssignment);
+            }
+        } else {
+            this.logger.info("Skipping demo persons/tasks/assignments seed (tables not empty)");
         }
 
-        this.logger.info("Setting up the metadata...");
-        metadataRepository.save(new Metadata(Metadata.Key.LAST_MODIFIED, LocalDateTime.now().toString()));
-        metadataRepository.save(new Metadata(Metadata.Key.LAST_UNSHIFTED, LocalDate.of(2024, 1, 1).toString()));
+        if (!metadataRepository.existsById(Metadata.Key.LAST_MODIFIED.name())) {
+            metadataRepository.save(new Metadata(Metadata.Key.LAST_MODIFIED, LocalDateTime.now().toString()));
+        }
+        if (!metadataRepository.existsById(Metadata.Key.LAST_UNSHIFTED.name())) {
+            metadataRepository.save(new Metadata(Metadata.Key.LAST_UNSHIFTED, LocalDate.of(2024, 1, 1).toString()));
+        }
 
-        this.logger.info("Adding holidays...");
-        this.initializeHolidays();
+        if (holidayRepository.count() == 0) {
+            this.logger.info("Adding holidays...");
+            this.initializeHolidays();
+        }
 
-        this.logger.info("Done");
+        this.logger.info("Database seed check done");
     }
 
     private void initializeHolidays() {
