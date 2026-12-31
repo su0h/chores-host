@@ -14,11 +14,36 @@ spring:
     active: dev
 
 server:
+  forward-headers-strategy: native
   error:
     include-message: never
 
 env:
-  cors-origin: "http://localhost:4200"
   cron:
     first-rotation: "0 0 0 1 1 *"
     second-rotation: "0 0 17 1 1 *"
+
+auth:
+  jwt:
+    secret: test-jwt-secret-key-with-at-least-32-bytes-length-012345
+    issuer: chores-host
+    audience: chores-admin
+    access-ttl-minutes: 15
+    refresh-ttl-days: 7
+    max-session-days: 30
+    refresh-grace-seconds: 10
+  cookie:
+    name: chores_refresh_token
+    secure: false
+    same-site: Lax
+  local:
+    enabled: true
+    bootstrap-username: admin
+    bootstrap-password: TestAdminPassword123!
+    max-failed-attempts: 5
+    lockout-minutes: 15
+  rate-limit:
+    max-attempts: 20
+    window-seconds: 300
+  frontend-url: http://localhost:4200
+  cors-origins: http://localhost:4200,http://127.0.0.1:4200
