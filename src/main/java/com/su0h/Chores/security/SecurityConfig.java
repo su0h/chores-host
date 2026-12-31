@@ -65,7 +65,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1.0/task-assignments").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1.0/task-assignments/acknowledge/*").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1.0/task-assignments/acknowledge/*").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/check-in.html", "/favicon.ico").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/favicon.ico").permitAll()
                         // Public auth endpoints
                         .requestMatchers(HttpMethod.GET, "/api/v1.0/auth/config").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1.0/auth/login").permitAll()
