@@ -16,10 +16,12 @@ public class MetadataService {
     }
 
     public LocalDateTime getLastModifiedDate() {
-        return LocalDateTime.parse(this.metadataRepository.findValueByKey(Metadata.Key.LAST_MODIFIED.name()));
+        String value = this.metadataRepository.findValueByKey(Metadata.Key.LAST_MODIFIED.name());
+        return value != null ? LocalDateTime.parse(value) : null;
     }
 
     public LocalDate getLastUnshifted() {
-        return LocalDate.parse(this.metadataRepository.findValueByKey(Metadata.Key.LAST_UNSHIFTED.name()));
+        String value = this.metadataRepository.findValueByKey(Metadata.Key.LAST_UNSHIFTED.name());
+        return value != null ? LocalDate.parse(value) : null;
     }
 }
